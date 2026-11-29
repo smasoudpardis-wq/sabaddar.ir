@@ -14,6 +14,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!isIdempotencyKey(key)) return problem(400, 'idempotency-key-required', 'Idempotency-Key is required');
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return problem(400, 'validation', 'JSON body required');
-  const { expectedVersion, expectedTotal } = body;
-  return relay(await callApi(session, 'POST', `/api/v1/sales/${id}/finalize`, { expectedVersion, expectedTotal }, { 'idempotency-key': key! }));
+  const { expectedVersion, expectedTotal, approvalId } = body;
+  return relay(await callApi(session, 'POST', `/api/v1/sales/${id}/finalize`, { expectedVersion, expectedTotal, approvalId }, { 'idempotency-key': key! }));
 }

@@ -75,6 +75,7 @@ builder.Services.AddSingleton<IRetention, RetailCloud.Platform.Infrastructure.Po
     }
 }
 
+builder.Services.AddSingleton<ICreditLedger, RetailCloud.Receivables.Infrastructure.PostgresCreditLedger>();
 // US-121: credit accounts. Off until their identity keys are configured: the endpoints then answer 503 credit-not-configured.
 {
     string? encKey = builder.Configuration["Receivables:EncryptionKey"], idxKey = builder.Configuration["Receivables:IndexKey"];
@@ -730,7 +731,7 @@ IResult CreditOff(HttpContext http) =>
 IResult CreditProblem(HttpContext http, CreditOutcome outcome) => outcome switch
 {
     CreditOutcome.NotFound => Problems.NotFound(http),
-    CreditOutcome.NotMember => Problems.Create(http, StatusCodes.Status409Conflict, "not-a-member", "The customer is not a member of this store (BR-080)"),
+    CreditOutcome.NotMember => Problems.Create(http, StatusCodes.Status422UnprocessableEntity, "not-a-member", "The customer is not a member of this store (BR-080)"),
     CreditOutcome.AccountExists => Problems.Create(http, StatusCodes.Status409Conflict, "credit-account-exists", "This customer already has a credit account"),
     CreditOutcome.IdentityUsed => Problems.Create(http, StatusCodes.Status409Conflict, "credit-identity-used", "This identity already has a credit account (AB-07)"),
     CreditOutcome.VersionConflict => Problems.Create(http, StatusCodes.Status409Conflict, "version-conflict", "The account changed; reload and retry"),
@@ -1195,7 +1196,15 @@ v1.MapPost("/customers/identify", async (IdentifyInput body, RequestContext ctx,
             TenantCustomerView? mine = customer is null ? null : await members.FindAsync(s, customer.Id, c);
             if (mine is not null)
             {
-                return ("member", null, new { result = "member", tenantCustomerId = mine.TenantCustomerId, maskedName = mine.MaskedPhone, hasCreditAccount = false });
+                // D-25: what can still be lent is shown only to who may sell on credit; the balance itself never
+                CreditAccountView? account = await sp.GetRequiredService<ICreditLedger>().ForCustomerAsync(s, mine.TenantCustomerId, c);
+                bool mayLend = account is not null && AccessPolicy.Allows(ctx.ActiveMembership!.Assignments, Permissions.SalesCreditSell,
+                    ctx.Terminal is { } at ? new ScopeRef(ScopeType.Branch, at.BranchId, at.BranchId) : ScopeRef.Tenant);
+                return ("member", null, new
+                {
+                    result = "member", tenantCustomerId = mine.TenantCustomerId, maskedName = mine.MaskedPhone, hasCreditAccount = account is not null,
+                    availableCredit = mayLend ? Money(account!.Available) : null,
+                });
             }
 
             // a customer who showed their own QR can be asked to join on their device; a spoken code only leads to the OTP route (CUS-004)
@@ -3604,7 +3613,8 @@ async Task<object> SaleReceiptJson(IUnitOfWorkScope s, HttpContext http, Guid te
         }),
         totals = new { gross = Money(t.Gross), discount = Money(t.Discount), net = Money(t.Net), tax = Money(t.Tax), total = Money(t.Total) },
         tenders = (sale.Tenders ?? []).Where(x => !x.Voided).Select(x => new { x.Method, amount = Money(x.Amount) }),
-        credit = (object?)null,   // a credit sale prints its credit, due date and balance with EP-12
+        credit = await http.RequestServices.GetRequiredService<ICreditLedger>().ForSaleAsync(s, sale.Id, c) is { } owed
+            ? new { amount = Money(owed.Amount), dueDate = owed.DueDate } : null,   // CRD-002: the invoice shows the credit and when it is due
         legalText = template?.LegalText, lockedFields = template?.LockedFields ?? [], templateVersion = snap.TemplateRef,
         footer = snap.Footer, signature = snap.Signature,
     };
@@ -3676,7 +3686,7 @@ app.MapGet("/api/v1/r/{token}", async (string token, IUnitOfWork uow, ISales sal
 string Money(long v) => v.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
 object SaleJson(SaleView s, IReadOnlyList<string>? warnings = null, IReadOnlyList<PaymentView>? payments = null, IReadOnlyList<object>? rejectedLines = null,
-    string? customerMask = null)
+    string? customerMask = null, SaleCredit? credit = null)
 {
     var t = SaleMath.Totals(s.Lines);
     long change = payments?.Where(p => p.Status != "Voided").Sum(p => p.Change ?? 0) ?? 0;
@@ -3685,6 +3695,7 @@ object SaleJson(SaleView s, IReadOnlyList<string>? warnings = null, IReadOnlyLis
         s.Id, s.Status, s.ReturnStatus, s.BranchId, s.RegisterId, s.ShiftId, cashierId = s.CashierId, terminalId = s.TerminalId, s.Channel,
         s.ClientDraftId, pricingMode = s.PricingMode.ToString(), s.InvoiceNo, s.HoldNote, s.CancelReason,
         customer = s.TenantCustomerId is { } linked ? new { tenantCustomerId = linked, maskedName = customerMask ?? "", hasCreditAccount = false } : (object?)null,
+        credit = credit is null ? null : new { amount = Money(credit.Amount), dueDate = credit.DueDate },
         lines = s.Lines.Select(l => new
         {
             l.LineNo, l.VariantId, l.Name, l.Sku, qty = Qty(l.Qty), l.Unit, unitFactor = Qty(l.UnitFactor), weighted = l.WeightedCode is not null,
@@ -4065,9 +4076,9 @@ v1.MapIdempotentPost<TenderInput>("/pos/sales/{saleId:guid}/tenders", "pos.recor
         RequestContext ctx = http.RequestServices.GetRequiredService<RequestContext>();
         Guid saleId = Guid.Parse((string)http.GetRouteValue("saleId")!, System.Globalization.CultureInfo.InvariantCulture);
         var errors = new Dictionary<string, string[]>();
-        if (body.Method is not ("Cash" or "ExternalCardTerminal"))
+        if (body.Method is not ("Cash" or "ExternalCardTerminal" or "CustomerCredit"))
         {
-            errors["method"] = [body.Method is "CustomerCredit" or "StoreCredit" ? "not-yet-supported" : "Cash|ExternalCardTerminal|CustomerCredit|StoreCredit"];
+            errors["method"] = [body.Method is "StoreCredit" ? "not-yet-supported" : "Cash|ExternalCardTerminal|CustomerCredit|StoreCredit"];
         }
 
         if (!TryMoney(body.Amount, positive: true, out long amount)) errors["amount"] = ["positive rial amount as a whole-number string"];
@@ -4126,6 +4137,31 @@ v1.MapIdempotentPost<TenderInput>("/pos/sales/{saleId:guid}/tenders", "pos.recor
         DateOnly businessDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById(profile.TimeZone)).DateTime);
         var origin = new PaymentOrigin(sale.Id, sale.RegisterId, sale.ShiftId, ctx.User!.Value.Value, businessDate);
         IPayments payments = http.RequestServices.GetRequiredService<IPayments>();
+        if (body.Method == "CustomerCredit")
+        {
+            // CRD-002 / BR-082: credit is promised here and checked and charged inside Finalize (D-28); only a cashier who may sell on credit,
+            // for a member who has an account that can lend, may promise it
+            if (!AccessPolicy.Allows(ctx.ActiveMembership!.Assignments, Permissions.SalesCreditSell, new ScopeRef(ScopeType.Register, sale.RegisterId, sale.BranchId)))
+            {
+                return CommandResult.Fail(Forbidden(http));
+            }
+
+            if (sale.TenantCustomerId is not { } buyer)
+            {
+                return CommandResult.Fail(Problems.Create(http, StatusCodes.Status422UnprocessableEntity, "customer-required", "Identify the customer before selling on credit (BR-080)"));
+            }
+
+            CreditAccountView? account = await http.RequestServices.GetRequiredService<ICreditLedger>().ForCustomerAsync(scope, buyer, ct);
+            if (account is null) return CommandResult.Fail(Problems.Create(http, StatusCodes.Status409Conflict, "no-credit-account", "This customer has no credit account (BR-080)"));
+            if (account.Status != "Active") return CommandResult.Fail(Problems.Create(http, StatusCodes.Status409Conflict, "credit-account-suspended", "This credit account is not active"));
+            SaleView onCredit = await sales.AddTenderAsync(scope, sale.Id, "CustomerCredit", amount, null, ct);
+            await Audit(http, scope, ActorOf(ctx, http), new AuditEntry("sales.tender.recorded", "Sale", sale.Id.ToString(), null, new
+            {
+                method = body.Method, amount, creditAccountId = account.Id, sale.RegisterId, sale.ShiftId,
+            }), ct);
+            return CommandResult.Ok(SaleJson(onCredit, payments: await payments.ForSaleAsync(scope, sale.Id, ct)));
+        }
+
         PaymentView payment;
         Guid? overrideId = null;
         if (body.Method == "Cash")
@@ -4307,8 +4343,56 @@ v1.MapIdempotentPost<FinalizeInput>("/sales/{saleId:guid}/finalize", "sales.fina
         var (_, _, net, tax, _) = SaleMath.Totals(sale.Lines);
         long cash = (sale.Tenders ?? []).Where(t => !t.Voided && t.Method == "Cash").Sum(t => t.Amount);
         long card = (sale.Tenders ?? []).Where(t => !t.Voided && t.Method == "ExternalCardTerminal").Sum(t => t.Amount);
+        long credit = (sale.Tenders ?? []).Where(t => !t.Voided && t.Method == "CustomerCredit").Sum(t => t.Amount);
+        SaleCredit? charged = null;
+        if (credit > 0)
+        {
+            // BR-082: in this transaction the account is locked and checked; a manager's approval (IAM-007) lets an overdue or over-limit sale through
+            Guid buyer = sale.TenantCustomerId ?? throw new InvalidOperationException($"sale {sale.Id}: credit tender without a customer");
+            ICreditLedger ledger = http.RequestServices.GetRequiredService<ICreditLedger>();
+            DateOnly today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById(profile.TimeZone)).DateTime);
+            ChargeResult charge = await ledger.ChargeAsync(scope, buyer, sale.Id, credit, today, false, ct);
+            Guid? creditApproval = null;
+            if (charge.Outcome is ChargeOutcome.Overdue or ChargeOutcome.LimitExceeded)
+            {
+                string why = charge.Outcome == ChargeOutcome.Overdue ? "credit-overdue" : "credit-limit-exceeded";
+                var ask = new ApprovalAsk(Permissions.SalesCreditSell, "Sale", CreditRules.SaleBinding(sale.Id, credit),
+                    new ScopeRef(ScopeType.Register, sale.RegisterId, sale.BranchId), why, Money(credit), Money(charge.Available), $"sale {sale.Id}");
+                IApprovals approvals = http.RequestServices.GetRequiredService<IApprovals>();
+                if (body.ApprovalId is { } given && await approvals.ConsumeAsync(scope, given, ask, ctx.User!.Value, ct))
+                {
+                    charge = await ledger.ChargeAsync(scope, buyer, sale.Id, credit, today, true, ct);
+                    creditApproval = given;
+                }
+                else
+                {
+                    Guid requested = body.ApprovalId is { } pending && await approvals.GetAsync(scope, pending, ct) is { Status: "Pending" } open
+                                     && open.RequestedBy == ctx.User!.Value.Value && open.ResourceId == ask.ResourceId
+                        ? pending
+                        : await http.RequestServices.GetRequiredService<IUnitOfWork>().ExecuteAsync(ctx, (s, c) => approvals.RequestAsync(s, ask, ctx.User!.Value, c), ct);
+                    return CommandResult.Fail(Problems.WithContext(http, StatusCodes.Status409Conflict, why,
+                        charge.Outcome == ChargeOutcome.Overdue ? "The customer has an overdue invoice; a manager may allow this sale" : "The credit limit is not enough; a manager may allow this sale",
+                        new { available = Money(charge.Available), oldestOverdueDueDate = charge.OldestOverdue, approvalRequestId = requested }));
+                }
+            }
+
+            if (charge.Outcome == ChargeOutcome.Suspended)
+            {
+                return CommandResult.Fail(Problems.Create(http, StatusCodes.Status409Conflict, "credit-account-suspended", "This credit account is not active"));
+            }
+
+            if (charge.Outcome == ChargeOutcome.NoAccount)
+            {
+                return CommandResult.Fail(Problems.Create(http, StatusCodes.Status409Conflict, "no-credit-account", "This customer has no credit account (BR-080)"));
+            }
+
+            charged = new SaleCredit(credit, charge.DueDate!.Value);
+            await Audit(http, scope, ActorOf(ctx, http), new AuditEntry("credit.charged", "Sale", sale.Id.ToString(), null,
+                new { amount = credit, dueDate = charged.DueDate, buyer, approvalId = creditApproval }), ct);
+        }
+
         IJournals journals = http.RequestServices.GetRequiredService<IJournals>();
-        foreach (PostingDraft? draft in new[] { SaleRule.For(sale.Id, invoiceNo, cash, card, net, tax, now), SaleCostRule.For(sale.Id, invoiceNo, finalized.Sum(f => f.CostAtSale), now) })
+        foreach (PostingDraft? draft in new[] { SaleRule.For(sale.Id, invoiceNo, cash, card, net, tax, now, credit, sale.TenantCustomerId), SaleCostRule.For(sale.Id, invoiceNo, finalized.Sum(f => f.CostAtSale), now) })
         {
             if (draft is null) continue;
             AccountingResult<JournalView> entry = await journals.PostAutomaticAsync(scope, draft, ct);
@@ -4326,13 +4410,13 @@ v1.MapIdempotentPost<FinalizeInput>("/sales/{saleId:guid}/finalize", "sales.fina
         await http.RequestServices.GetRequiredService<IOutbox>().AddAsync(scope, "Sales", "sales.sale-finalized", 1, sale.Id, new
         {
             saleId = sale.Id, invoiceNo, after.BranchId, after.RegisterId, after.ShiftId, after.CashierId, after.TerminalId, after.Channel,
-            total = after.Total, net, tax, cash, card, finalizedAt = after.FinalizedAt,
+            total = after.Total, net, tax, cash, card, credit, finalizedAt = after.FinalizedAt,
         }, causationId: null, ct);
         await Audit(http, scope, ActorOf(ctx, http), new AuditEntry("sales.sale.finalized", "Sale", sale.Id.ToString(), null, new
         {
-            invoiceNo, total = after.Total, cash, card, lines = after.Lines.Count, after.RegisterId, after.ShiftId,
+            invoiceNo, total = after.Total, cash, card, credit, lines = after.Lines.Count, after.RegisterId, after.ShiftId,
         }), ct);
-        return CommandResult.Ok(SaleJson(after, issued.Warnings, await http.RequestServices.GetRequiredService<IPayments>().ForSaleAsync(scope, sale.Id, ct)));
+        return CommandResult.Ok(SaleJson(after, issued.Warnings, await http.RequestServices.GetRequiredService<IPayments>().ForSaleAsync(scope, sale.Id, ct), credit: charged));
     })
     .RequirePermission(Permissions.PosSell);
 
@@ -5833,7 +5917,7 @@ internal sealed record HoldInput(int? ExpectedVersion, string? Note);
 internal sealed record ResumeInput(int? ExpectedVersion, Guid? RegisterId);
 internal sealed record CancelInput(int? ExpectedVersion, string? Reason);
 internal sealed record TenderVoidInput(int? ExpectedVersion, string? Reason);
-internal sealed record FinalizeInput(int? ExpectedVersion, string? ExpectedTotal);
+internal sealed record FinalizeInput(int? ExpectedVersion, string? ExpectedTotal, Guid? ApprovalId = null);
 internal sealed record TenderInput(string? Method, string? Amount, string? Tendered, string? ReferenceNo, string? TerminalNo, string? CardLast4,
     Guid? ApprovalId);
 internal sealed record SaleCreateInput(Guid? RegisterId, string? ClientDraftId, SaleLineInput[]? Lines);

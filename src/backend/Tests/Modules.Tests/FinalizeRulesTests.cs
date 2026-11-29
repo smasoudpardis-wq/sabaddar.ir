@@ -19,6 +19,22 @@ public sealed class FinalizeRulesTests
     }
 
     [Fact]
+    public void The_credit_part_debits_the_trade_receivables_of_the_customer()
+    {
+        Guid customer = Guid.CreateVersion7();
+        PostingDraft d = SaleRule.For(Sale, "B1-1405-000002", 100_000, 0, 300_000, 30_000, DateTimeOffset.UtcNow, 230_000, customer);
+        Assert.Equal([new RoleLine("CashOnHand", 100_000, 0), new RoleLine("TradeReceivables", 230_000, 0, "Customer", customer),
+            new RoleLine("SalesRevenue", 0, 300_000), new RoleLine("OutputVat", 0, 30_000)], d.Lines);
+    }
+
+    [Fact]
+    public void A_credit_sale_needs_its_customer_and_the_three_parts_must_cover_the_bill()
+    {
+        Assert.Throws<ArgumentException>(() => SaleRule.For(Sale, "x", 0, 0, 100, 0, DateTimeOffset.UtcNow, 100, null));
+        Assert.Throws<ArgumentException>(() => SaleRule.For(Sale, "x", 10, 0, 100, 0, DateTimeOffset.UtcNow, 50, Guid.NewGuid()));
+    }
+
+    [Fact]
     public void Payments_that_do_not_cover_the_bill_cannot_be_posted() =>
         Assert.Throws<ArgumentException>(() => SaleRule.For(Sale, "x", 100, 0, 100, 10, DateTimeOffset.UtcNow));
 

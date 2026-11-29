@@ -9,6 +9,7 @@ export type ReceiptData = {
   lines: { name: string; qty: string; unit: string; unitPrice: string; discount: string; tax: string; lineTotal: string }[];
   totals: { gross: string; discount: string; net: string; tax: string; total: string };
   tenders: { method: string; amount: string }[];
+  credit?: { amount: string; dueDate: string } | null;
   legalText: string | null; templateVersion: string | null; footer: string | null; signature: string | null;
 };
 
@@ -34,6 +35,7 @@ export function ReceiptView({ r, copy, receiptUrl, wide }: { r: ReceiptData; cop
       <p style={{ margin: 2 }}>جمع: {rial(r.totals.gross)} · تخفیف: {rial(r.totals.discount)} · مالیات: {rial(r.totals.tax)}</p>
       <p data-testid="receipt-total" style={{ margin: 2, fontWeight: 'bold' }}>قابل پرداخت: {rial(r.totals.total)} ریال</p>
       {r.tenders.map((t, i) => <p key={i} style={{ margin: 2 }}>{METHODS[t.method] ?? t.method}: {rial(t.amount)}</p>)}
+      {r.credit && <p data-testid="receipt-credit" style={{ margin: 2 }}>مبلغ نسیه {rial(r.credit.amount)} ریال، سررسید {new Date(r.credit.dueDate).toLocaleDateString('fa-IR')}</p>}
       {r.legalText && <p data-testid="receipt-legal" style={{ borderTop: '1px dashed #000', paddingTop: 4 }}>{r.legalText}</p>}
       {r.footer && <p data-testid="receipt-footer">{r.footer}</p>}
       {r.signature && <p>— {r.signature}</p>}

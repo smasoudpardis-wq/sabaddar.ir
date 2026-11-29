@@ -90,4 +90,21 @@ public sealed class CreditRulesTests
     [InlineData(366, false)]
     [InlineData(-1, false)]
     public void The_term_is_up_to_a_year(int days, bool ok) => Assert.Equal(ok, CreditRules.ValidTerm(days));
+
+    [Theory]
+    [InlineData(10_000_000, 8_000_000, 2_000_000, true)]
+    [InlineData(10_000_000, 8_000_000, 2_000_001, false)]
+    [InlineData(0, 0, 1, false)]
+    [InlineData(5, 0, 0, true)]
+    public void BR082_outstanding_plus_the_credit_part_stays_within_the_limit(long limit, long outstanding, long amount, bool ok) =>
+        Assert.Equal(ok, CreditRules.WithinLimit(limit, outstanding, amount));
+
+    [Fact]
+    public void A_sale_approval_binds_one_sale_and_one_amount()
+    {
+        Guid sale = Guid.NewGuid();
+        Assert.Equal(CreditRules.SaleBinding(sale, 100), CreditRules.SaleBinding(sale, 100));
+        Assert.NotEqual(CreditRules.SaleBinding(sale, 100), CreditRules.SaleBinding(sale, 101));
+        Assert.NotEqual(CreditRules.SaleBinding(sale, 100), CreditRules.SaleBinding(Guid.NewGuid(), 100));
+    }
 }

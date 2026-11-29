@@ -16459,6 +16459,27 @@ x-error-catalog:
   credit-account-suspended:
     status: 409
     meaning: CRD-008
+  no-credit-account:
+    status: 409
+    meaning: The customer has no credit account (BR-080)
+  customer-required:
+    status: 422
+    meaning: Identify the customer before selling on credit (BR-080)
+  credit-account-exists:
+    status: 409
+    meaning: The customer already has a credit account (CRD-001)
+  credit-identity-used:
+    status: 409
+    meaning: This national id already has a credit account in the store (AB-07)
+  credit-account-has-balance:
+    status: 409
+    meaning: An account with a balance is not closed
+  credit-account-closed:
+    status: 409
+    meaning: A closed account does not change
+  credit-not-configured:
+    status: 503
+    meaning: Credit identity keys are not configured (US-121)
   exceeds-returnable-quantity:
     status: 422
     meaning: BR-053

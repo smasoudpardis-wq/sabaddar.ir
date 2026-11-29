@@ -54,6 +54,37 @@ public interface ICreditAccounts
     Task<CreditResult> ChangeAsync(IUnitOfWorkScope scope, Guid id, CreditChange change, Guid by, CancellationToken cancellationToken);
 }
 
+public enum ChargeOutcome
+{
+    Done,
+    NoAccount,
+    Suspended,
+    Overdue,
+    LimitExceeded,
+}
+
+/// <summary><see cref="Available"/> is what the account could still lend before this charge; <see cref="DueDate"/> is set when it was made.</summary>
+public sealed record ChargeResult(ChargeOutcome Outcome, long Available = 0, DateOnly? DueDate = null, DateOnly? OldestOverdue = null);
+
+/// <summary>What a finalized sale put on the customer's account.</summary>
+public sealed record SaleCredit(long Amount, DateOnly DueDate);
+
+/// <summary>CRD-002/003, BR-082/083: the credit part of a sale, checked and written in the sale's own transaction.</summary>
+public interface ICreditLedger
+{
+    /// <summary>The customer's account, if any (no lock): the cashier is told early that a credit tender cannot work.</summary>
+    Task<CreditAccountView?> ForCustomerAsync(IUnitOfWorkScope scope, Guid tenantCustomerId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// BR-082: locks the account, checks it is Active, has no overdue charge (when it blocks) and that outstanding + amount stays within the limit,
+    /// then writes the <c>Charge</c> (due = <paramref name="today"/> + term) and moves <c>outstanding</c>. <paramref name="overridden"/> is a manager's
+    /// approval of the overdue / limit refusal (never of a suspended account).
+    /// </summary>
+    Task<ChargeResult> ChargeAsync(IUnitOfWorkScope scope, Guid tenantCustomerId, Guid saleId, long amount, DateOnly today, bool overridden, CancellationToken cancellationToken);
+
+    Task<SaleCredit?> ForSaleAsync(IUnitOfWorkScope scope, Guid saleId, CancellationToken cancellationToken);
+}
+
 /// <summary>BR-080 / BR-081 rules, free of storage.</summary>
 public static partial class CreditRules
 {
@@ -124,6 +155,13 @@ public static partial class CreditRules
     /// <summary>The approval fits this account and this limit, and nothing else (D-61).</summary>
     public static string Binding(Guid resource, long newLimit) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"credit-limit|{resource:N}|{newLimit}")))[..32];
+
+    /// <summary>BR-082 on the numbers: the limit is kept, and what is owed is never negative credit.</summary>
+    public static bool WithinLimit(long limit, long outstanding, long amount) => outstanding + amount <= limit;
+
+    /// <summary>The approval fits this sale and this credit amount, and nothing else (D-61).</summary>
+    public static string SaleBinding(Guid saleId, long amount) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"credit-sale|{saleId:N}|{amount}")))[..32];
 
     public static bool ValidTerm(int days) => days is >= 0 and <= 365;
 

@@ -368,7 +368,8 @@ public sealed class SaleTests : IClassFixture<ApiFactory>, IAsyncLifetime
         Assert.Equal("sale-has-payments", await Code(await Scan(sale, "SL-OIL")));
         Assert.Equal("sale-has-payments", await Code(await As("cashier").DeleteAsync($"/api/v1/pos/sales/{sale}/lines/1?expectedVersion={paid.GetProperty("version").GetInt32()}")));
         Assert.Equal(HttpStatusCode.BadRequest, (await Tender(sale, new { method = "Cash", amount = "1", tendered = "0" })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await Tender(sale, new { method = "CustomerCredit", amount = "1" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Tender(sale, new { method = "StoreCredit", amount = "1" })).StatusCode);   // still not supported (BR-084 advance)
+        Assert.Equal(HttpStatusCode.Conflict, (await Tender(sale, new { method = "CustomerCredit", amount = "1" })).StatusCode);   // US-122: the bill is paid in full, nothing is left to put on credit
     }
 
     [DbFact]

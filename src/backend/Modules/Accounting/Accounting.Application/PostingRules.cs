@@ -116,11 +116,16 @@ public static class SaleRule
 {
     public const int Version = 1;
 
-    public static PostingDraft For(Guid saleId, string invoiceNo, long cash, long card, long net, long tax, DateTimeOffset finalizedAt)
+    public static PostingDraft For(Guid saleId, string invoiceNo, long cash, long card, long net, long tax, DateTimeOffset finalizedAt, long credit = 0, Guid? customerId = null)
     {
-        if (cash < 0 || card < 0 || net < 0 || tax < 0 || cash + card != net + tax || net + tax == 0)
+        if (cash < 0 || card < 0 || credit < 0 || net < 0 || tax < 0 || cash + card + credit != net + tax || net + tax == 0)
         {
-            throw new ArgumentException($"a sale's payments ({cash} + {card}) must equal its net + tax ({net} + {tax}) and be positive");
+            throw new ArgumentException($"a sale's payments ({cash} + {card} + {credit}) must equal its net + tax ({net} + {tax}) and be positive");
+        }
+
+        if (credit > 0 && customerId is null)
+        {
+            throw new ArgumentException("a credit sale needs its customer (DI-043)");
         }
 
         var lines = new List<RoleLine>();
@@ -132,6 +137,11 @@ public static class SaleRule
         if (card > 0)
         {
             lines.Add(new RoleLine("CardInTransit", card, 0));
+        }
+
+        if (credit > 0)
+        {
+            lines.Add(new RoleLine("TradeReceivables", credit, 0, "Customer", customerId));
         }
 
         if (net > 0)

@@ -483,6 +483,8 @@ CALL core.enable_tenant_rls('sales.sale');   -- ENABLE + FORCE + policy tenant_i
 
 **پیاده‌سازی (US-121):** `ar.credit_account` هویت اعتباری را فقط رمزنگاری‌شده (`credit_identity_enc`، AES-256-GCM) نگه می‌دارد؛ `identity_hash` (HMAC کلیددار کد ملی) یک حساب برای هر شخص را تضمین می‌کند (`UNIQUE (tenant_id, identity_hash)`)، `masked_name` تنها نامی است که نمایش داده می‌شود. نگهبان `cid`-سمت `ar.credit_account_member_guard` عضو فعال همان فروشگاه را الزامی می‌کند (`RC038`)؛ `ar.credit_account_guard` هویت و مالک را ثابت نگه می‌دارد، حساب بسته را قفل می‌کند و بستن حساب دارای مانده را رد می‌کند (`RC038`). `ar.credit_account_change` تاریخچه‌ی فقط‌افزودنی هر تغییر سقف، مهلت، مسدودی و وضعیت با دلیل و تأیید است.
 
+**پیاده‌سازی (US-122):** فروش نسیه روی همان `ar.credit_account` و `ar.receivable_entry` ساخته شده است: Finalize ابتدا ردیف حساب را `FOR UPDATE` قفل می‌کند، سپس یک `Charge` (`source_type='Sale'`، یکتا به فروش با `UNIQUE (tenant_id, source_type, source_id, entry_type)`) می‌نویسد و `outstanding` را هم‌تراکنش بالا می‌برد؛ `sales.sale_tender` برای `CustomerCredit` `payment_id` ندارد (CHECK موجود). سند فروش `TradeReceivables` را با تفصیلی مشتری (`detail_type='Customer'`، `detail_id` = شناسه‌ی عضو) بدهکار می‌کند (DI-043).
+
 ---
 
 ## 10. نقشه حفاظت داده (Data Protection Map)
