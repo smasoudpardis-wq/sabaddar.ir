@@ -1,8 +1,11 @@
-# US-191 / D10 §7: the k6 load scenarios, started by hand (Actions → perf → Run workflow). Nothing here runs on a push or a schedule: a load
-# test on a shared runner is a check that the scripts and the system under load behave, not the SLO verdict (that needs the Perf
-# environment, D11); the summary and the logs are kept as artifacts.
+# US-191 / D10 §7: the k6 load scenarios, started by hand (Actions → perf → Run workflow). The only automatic run is a SMOKE (1 sale/s, one
+# minute) when the load scripts or this workflow change, to prove they still work. A load test on a shared runner shows that the scripts and
+# the system under load behave; it is not the SLO verdict (that needs the Perf environment, D11). The summary and the logs are kept as artifacts.
 name: perf
 on:
+  push:
+    branches: ["claude/**"]
+    paths: ["tests/perf/**", ".github/workflows/perf.yml"]
   workflow_dispatch:
     inputs:
       scenario:
@@ -25,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   load:
-    name: k6 ${{ inputs.scenario }}
+    name: k6 ${{ inputs.scenario || 'SMOKE' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     services:
@@ -43,9 +46,9 @@ jobs:
       RC_TEST_PG: Host=localhost;Port=5432;Database=rc_it;Username=rc_app_test;Password=rc_app_test
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
-      SCENARIO: ${{ inputs.scenario }}
+      SCENARIO: ${{ inputs.scenario || 'SMOKE' }}
       DURATION: ${{ inputs.duration }}
-      REGISTERS: ${{ inputs.registers }}
+      REGISTERS: ${{ inputs.registers || '20' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -69,6 +72,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: perf-${{ inputs.scenario }}
+          name: perf-${{ inputs.scenario || 'SMOKE' }}
           path: ${{ runner.temp }}/perf
           if-no-files-found: ignore
