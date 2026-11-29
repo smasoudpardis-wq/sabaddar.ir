@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # US-191: run one load scenario against a local stack and check every oracle afterwards (D10 §7: PASS without healthy Oracles means nothing).
-#   SCENARIO=SMOKE|L1|L2|L3|L5|L6 [REGISTERS=20] tests/perf/run-perf.sh
+#   SCENARIO=SMOKE|L1|L2|L3|L5|L6|L7 [REGISTERS=20] [DURATION=5m] tests/perf/run-perf.sh   (also run by .github/workflows/perf.yml)
 # Needs: k6 on PATH, Keycloak (src/backend/dev/keycloak) on :8080, a database from src/backend/scripts/setup-test-db.sh (DB, default rc_it),
 # PGHOST/PGUSER/PGPASSWORD of a superuser (seeding and oracles only), RC_TEST_PG (app role). The load goes through the real API.
 # This is a development-size run: the SLO verdict of D10 needs the Perf environment (Prod-sized hardware, D11).
@@ -8,6 +8,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; BACKEND="$(cd "$HERE/../../src/backend" && pwd)"
 KC=${KC:-http://127.0.0.1:8080}; DB=${DB:-rc_it}; LOGS=${LOGS:-$(mktemp -d)}; REGISTERS=${REGISTERS:-20}; SCENARIO=${SCENARIO:-SMOKE}
 ISSUER="$KC/realms/merchant"
+CUSTOMER_DEV_KEY=$(head -c 32 /dev/urandom | base64)   # customer sign-in (US-141, L7): throw-away keys for this run, no SMS is sent (dev sender)
 command -v k6 >/dev/null || { echo "k6 is not installed (https://grafana.com/docs/k6/latest/set-up/install-k6/)"; exit 2; }
 
 # 1. A dev-only direct-grant client for the load generator (the BFF client has none): created once, with the audience scope the API expects.
@@ -28,7 +29,8 @@ WORKER_PG=$(printf '%s' "$RC_TEST_PG" | sed 's/Username=rc_app_test;Password=rc_
 cleanup() { kill -- -"${API_PID:-0}" 2>/dev/null || true; kill -- -"${WORKERS_PID:-0}" 2>/dev/null || true; }
 trap cleanup EXIT
 ( cd "$BACKEND" && exec setsid env ASPNETCORE_URLS=http://127.0.0.1:5080 ASPNETCORE_ENVIRONMENT=Development Auth__Merchant__Authority="$ISSUER" \
-  Auth__Merchant__RequireHttpsMetadata=false ConnectionStrings__Main="$RC_TEST_PG" dotnet run -c Release --no-build --no-launch-profile --project Hosts/RetailCloud.Api >"$LOGS/api.log" 2>&1 ) & API_PID=$!
+  Auth__Merchant__RequireHttpsMetadata=false ConnectionStrings__Main="$RC_TEST_PG" \
+  Auth__Customer__Key="$CUSTOMER_DEV_KEY" CustomerIdentity__EncryptionKey="$CUSTOMER_DEV_KEY" CustomerIdentity__IndexKey="$CUSTOMER_DEV_KEY" dotnet run -c Release --no-build --no-launch-profile --project Hosts/RetailCloud.Api >"$LOGS/api.log" 2>&1 ) & API_PID=$!
 # the Workers relay the outbox (stock and journal consumers): the load is not the whole system without them
 ( cd "$BACKEND" && exec setsid env DOTNET_ENVIRONMENT=Development ConnectionStrings__Main="$WORKER_PG" dotnet run -c Release --no-build --no-launch-profile --project Hosts/RetailCloud.Workers >"$LOGS/workers.log" 2>&1 ) & WORKERS_PID=$!
 for i in $(seq 1 120); do curl -sf http://127.0.0.1:5080/health >/dev/null && break; sleep 1; done
@@ -36,6 +38,12 @@ curl -sf http://127.0.0.1:5080/health >/dev/null || { tail -30 "$LOGS/api.log"; 
 
 # 3. The scenario (L6 also runs the report readers), then the oracles.
 STATUS=0
+if [ "$SCENARIO" = L7 ]; then
+  # OTP abuse (D10 L7): 500 requests/s from 100 addresses; the limits answer 429 and the POS is not involved
+  k6 run --summary-export "$LOGS/summary.json" ${DURATION:+-e DURATION="$DURATION"} "$HERE/k6/otp-abuse.js" || STATUS=$?
+  echo "summary: $LOGS/summary.json"
+  exit $STATUS
+fi
 if [ "$SCENARIO" = L6 ]; then
   k6 run --summary-export "$LOGS/readers.json" -e DURATION="${DURATION:-15m}" "$HERE/k6/reports-under-load.js" & READERS=$!
 fi

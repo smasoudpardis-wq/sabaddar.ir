@@ -1,0 +1,74 @@
+# US-191 / D10 §7: the k6 load scenarios, started by hand (Actions → perf → Run workflow). Nothing here runs on a push or a schedule: a load
+# test on a shared runner is a check that the scripts and the system under load behave, not the SLO verdict (that needs the Perf
+# environment, D11); the summary and the logs are kept as artifacts.
+name: perf
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "SMOKE (1 sale/s, 1 min) | L1 steady | L2 target | L3 spike | L5 hot SKU | L6 reports under load | L7 OTP abuse"
+        type: choice
+        default: SMOKE
+        options: [SMOKE, L1, L2, L3, L5, L6, L7]
+      duration:
+        description: "Override the scenario's length (k6 duration, e.g. 2m); empty = D10 §7.2 default"
+        type: string
+        default: ""
+      registers:
+        description: "Registers (and paired terminals) in the perf store"
+        type: string
+        default: "20"
+permissions:
+  contents: read
+concurrency:
+  group: perf
+  cancel-in-progress: false
+jobs:
+  load:
+    name: k6 ${{ inputs.scenario }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      RC_TEST_PG: Host=localhost;Port=5432;Database=rc_it;Username=rc_app_test;Password=rc_app_test
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      SCENARIO: ${{ inputs.scenario }}
+      DURATION: ${{ inputs.duration }}
+      REGISTERS: ${{ inputs.registers }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { global-json-file: src/backend/global.json }
+      - name: Install k6
+        uses: grafana/setup-k6-action@v1
+        with: { k6-version: "0.54.0" }
+      - name: Start Keycloak with realm-as-code
+        run: |
+          docker run -d --name rc-kc -p 8080:8080 -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+            -v "$GITHUB_WORKSPACE/src/backend/dev/keycloak:/opt/keycloak/data/import:ro" keycloak/keycloak:26.0 start-dev --import-realm
+      - run: sudo apt-get install -y -qq postgresql-client
+      - run: src/backend/scripts/setup-test-db.sh rc_it
+      - name: Wait for Keycloak
+        run: for i in $(seq 1 90); do curl -sf http://127.0.0.1:8080/realms/merchant/.well-known/openid-configuration >/dev/null && break; sleep 2; done
+      - name: Run the scenario and check the oracles
+        run: |
+          mkdir -p "$RUNNER_TEMP/perf"
+          LOGS="$RUNNER_TEMP/perf" tests/perf/run-perf.sh
+      - name: Keep the summary and the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-${{ inputs.scenario }}
+          path: ${{ runner.temp }}/perf
+          if-no-files-found: ignore

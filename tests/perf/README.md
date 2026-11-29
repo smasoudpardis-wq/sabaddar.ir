@@ -18,3 +18,10 @@ SCENARIO=SMOKE tests/perf/run-perf.sh      # needs k6, Keycloak, the test databa
 
 After every scenario `core.run_oracles()` runs for the perf store; **a pass with a finding is a failure** (D10 §5.13).
 A development machine cannot give the SLO verdict: the numbers count on the Perf environment (Prod-sized, D11).
+
+## From GitHub Actions
+
+Actions → **perf** → *Run workflow*: pick the scenario (SMOKE, L1–L3, L5–L7), an optional duration (e.g. `2m`) and the number of registers.
+The job starts Postgres and Keycloak, installs k6, seeds the perf store, runs `run-perf.sh` (the scenario, then the oracles) and keeps
+`summary.json` and the API and Workers logs as the `perf-<scenario>` artifact. A shared runner shows that the scripts and the system hold
+together under load; it is not the SLO verdict.
