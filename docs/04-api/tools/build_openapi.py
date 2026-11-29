@@ -510,6 +510,7 @@ schema("StoreInvite", id="uuid", url=("desc", "str", "The signed link the counte
 
 # Customer portal
 schema("PortalOtpStart", phone="str", **{"captchaToken?": "str"})
+schema("MergeResult", mergedStores="int", sharedStores=("desc", "int", "stores where both identities were members: those memberships were joined"))
 schema("PortalOtpVerify", challengeId="uuid", code="str")
 schema("PortalSession", expiresAt="dt", isNewCustomer="bool", accessToken=("desc", "str", "Customer token (HS256, issuer retailcloud-customer, audience customer-api, 10 minutes); the portal BFF keeps it server-side"), publicCode="str")
 schema("CustomerMe", publicCode="str", maskedPhone="str", baleLinked="bool")
@@ -700,6 +701,9 @@ ERROR_CATALOG = {
     "nothing-owed": (409, "These invoices are already settled"),
     "balance-changed": (409, "What is owed on these invoices changed since the approval; ask again"),
     "no-open-shift": (409, "The cashier has no open shift for the cash (BR-050)"),
+    "nothing-to-merge": (422, "No other identity has this number (CUS-008)"),
+    "same-customer": (409, "The number already belongs to the signed-in identity"),
+    "merge-in-progress": (409, "This identity is already being merged into another one"),
     "no-credit-account": (409, "The customer has no credit account (BR-080)"),
     "customer-required": (422, "Identify the customer before selling on credit (BR-080)"),
     "credit-account-exists": (409, "The customer already has a credit account (CRD-001)"),
@@ -1415,6 +1419,13 @@ op("post", "/c/auth/otp/verify", "portalVerifyOtp", "Portal", "تأیید OTP و
 op("get", "/c/me", "portalGetMe", "Portal", "کد عمومی و وضعیت کانال‌ها", aud="customer", resp="CustomerMe", reqs=["CUS-010"])
 op("post", "/c/me/public-code/rotate", "portalRotatePublicCode", "Portal", "باطل و تعویض کد عمومی", aud="customer",
    resp="CustomerMe", reqs=["CUS-002.1"], audited=True)
+op("post", "/c/me/merge/otp", "portalStartMergeOtp", "Portal", "ارسال OTP به شماره‌ی دوم برای ادغام هویت‌ها", aud="customer", body="PortalOtpStart",
+   resp="OtpChallenge", resp_code="201", reqs=["CUS-008"], rate="otp")
+op("post", "/c/me/merge", "portalMerge", "Portal", "ادغام هویت دوم در هویت فعلی با اثبات مالکیت هر دو شماره", aud="customer", body="PortalOtpVerify",
+   resp="MergeResult", reqs=["CUS-008", "AT-128"], rate="otp", audited=True,
+   desc="The caller proved the first number by being signed in and proves the second one with its OTP. Then, store by store, the old identity's "
+        "membership moves to this one, or, where this one is a member too, ends and becomes an alias of it; finally the number, the public code and the open "
+        "QRs move and the old identity is marked Merged. Each step may be repeated if the call stopped half-way.")
 op("post", "/c/me/qr", "portalIssueQr", "Portal", "صدور QR مشتری (۱۲۰ ثانیه، یک‌بارمصرف)", aud="customer", resp="CustomerQr",
    resp_code="201", reqs=["CUS-005"], rate="qr-issue")
 op("get", "/c/join/{inviteToken}", "portalGetInvite", "Portal", "نمایش فروشگاه QR پیشخوان (فقط نام و دامنه)", aud="public",

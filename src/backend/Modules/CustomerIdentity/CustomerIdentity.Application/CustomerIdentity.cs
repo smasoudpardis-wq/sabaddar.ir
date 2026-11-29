@@ -304,6 +304,35 @@ public interface ICustomerLinks
     Task<string?> PhoneOfAsync(IUnitOfWorkScope scope, Guid customerId, CancellationToken cancellationToken);
 }
 
+/// <summary>What became of one membership of the merged-away identity in a store.</summary>
+public enum MembershipMove
+{
+    /// <summary>The store had only the old identity: the membership now belongs to the surviving one (same id).</summary>
+    Moved,
+
+    /// <summary>The store knew both: the old membership ended and its id is an alias of the surviving one.</summary>
+    Aliased,
+}
+
+/// <summary>
+/// US-146 / CUS-008: two identities of one person made one. Each step is idempotent and the pieces are separate units of work (one store at a
+/// time, then the global part last), so a merge that stopped half-way is simply run again.
+/// </summary>
+public interface ICustomerMerges
+{
+    /// <summary>Records the merge (or finds the one already started for this pair) before any store is touched; null when this identity was already being merged into another.</summary>
+    Task<Guid?> BeginAsync(IUnitOfWorkScope scope, Guid from, Guid into, int memberships, CancellationToken cancellationToken);
+
+    /// <summary>The stores where the identity is an active member.</summary>
+    Task<IReadOnlyList<(Guid TenantId, Guid MembershipId)>> MembershipsOfAsync(IUnitOfWorkScope scope, Guid customer, CancellationToken cancellationToken);
+
+    /// <summary>Inside the store: moves the membership to <paramref name="into"/> or, when it already is a member there, ends it and aliases it.</summary>
+    Task<(MembershipMove Move, Guid MembershipId)> MoveMembershipAsync(IUnitOfWorkScope tenantScope, Guid membershipId, Guid into, Guid mergeId, CancellationToken cancellationToken);
+
+    /// <summary>The last step: the numbers, the code and the open QRs of the old identity go to the surviving one, and it is marked Merged.</summary>
+    Task FinishAsync(IUnitOfWorkScope scope, Guid from, Guid into, CancellationToken cancellationToken);
+}
+
 public interface IStoreMembers
 {
     /// <summary>The customer's active membership in the current store (BR-061: only this store).</summary>

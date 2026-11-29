@@ -1264,4 +1264,30 @@ SELECT t.expect_error('T340 nor lift a block by writing the policy', '42501', $$
 RESET ROLE;
 SELECT set_config('app.tenant_id', '', false);
 
+-- US-146 merging two identities of one customer (CUS-008, AT-128)
+SET ROLE rc_app;
+INSERT INTO cid.global_customer (id, public_code) VALUES ('c2000000-0000-0000-0000-0000000000f1', 'CU-23456781'), ('c2000000-0000-0000-0000-0000000000f2', 'CU-23456782');
+SELECT t.expect_error('T341 a merged identity says into whom', '23514',
+  $$UPDATE cid.global_customer SET status = 'Merged' WHERE id = 'c2000000-0000-0000-0000-0000000000f1'$$);
+SELECT t.expect_error('T342 nobody is merged into themselves', '23514',
+  $$UPDATE cid.global_customer SET status = 'Merged', merged_into = id WHERE id = 'c2000000-0000-0000-0000-0000000000f1'$$);
+INSERT INTO cid.customer_merge (id, from_customer, into_customer, memberships) VALUES ('c2000000-0000-0000-0000-0000000000f3', 'c2000000-0000-0000-0000-0000000000f1', 'c2000000-0000-0000-0000-0000000000f2', 1);
+UPDATE cid.global_customer SET status = 'Merged', merged_into = 'c2000000-0000-0000-0000-0000000000f2' WHERE id = 'c2000000-0000-0000-0000-0000000000f1';
+SELECT t.ok('T343 an identity is merged away', (SELECT status FROM cid.global_customer WHERE id = 'c2000000-0000-0000-0000-0000000000f1') = 'Merged');
+SELECT t.expect_error('T344 an identity is merged away once', '23505',
+  $$INSERT INTO cid.customer_merge (id, from_customer, into_customer, memberships) VALUES (gen_random_uuid(), 'c2000000-0000-0000-0000-0000000000f1', 'c2000000-0000-0000-0000-0000000000f2', 0)$$);
+SELECT t.expect_error('T345 a merge is of two different identities', '23514',
+  $$INSERT INTO cid.customer_merge (id, from_customer, into_customer, memberships) VALUES (gen_random_uuid(), 'c2000000-0000-0000-0000-0000000000f2', 'c2000000-0000-0000-0000-0000000000f2', 0)$$);
+SELECT set_config('app.tenant_id', :A, false);
+INSERT INTO cid.tenant_customer_membership (tenant_id, id, global_customer_id, join_source) VALUES (:A, 'c2000000-0000-0000-0000-0000000000f4', 'c2000000-0000-0000-0000-0000000000f1', 'Pos'), (:A, 'c2000000-0000-0000-0000-0000000000f5', 'c2000000-0000-0000-0000-0000000000f2', 'Pos');
+INSERT INTO cid.membership_alias (tenant_id, old_membership_id, new_membership_id, merge_id) VALUES (:A, 'c2000000-0000-0000-0000-0000000000f4', 'c2000000-0000-0000-0000-0000000000f5', 'c2000000-0000-0000-0000-0000000000f3');
+SELECT t.expect_error('T346 an old membership is aliased once', '23505',
+  $$INSERT INTO cid.membership_alias (tenant_id, old_membership_id, new_membership_id, merge_id) VALUES (core.current_tenant(), 'c2000000-0000-0000-0000-0000000000f4', 'c2000000-0000-0000-0000-0000000000f5', 'c2000000-0000-0000-0000-0000000000f3')$$);
+SELECT t.expect_error('T347 an alias is of two memberships of this store', '23503',
+  $$INSERT INTO cid.membership_alias (tenant_id, old_membership_id, new_membership_id, merge_id) VALUES (core.current_tenant(), gen_random_uuid(), 'c2000000-0000-0000-0000-0000000000f5', 'c2000000-0000-0000-0000-0000000000f3')$$);
+SELECT set_config('app.tenant_id', :B, false);
+SELECT t.ok('T348 another store sees no alias (RLS)', (SELECT count(*) FROM cid.membership_alias) = 0);
+RESET ROLE;
+SELECT set_config('app.tenant_id', '', false);
+
 \echo '== ALL CHECKS PASSED'

@@ -43,6 +43,13 @@ public sealed class PostgresCreditAccounts(IIdentityProtector protector) : ICred
             if (await member.ExecuteScalarAsync(cancellationToken) is null) return new CreditResult(CreditOutcome.NotMember);
         }
 
+        // a customer whose memberships were merged keeps the account of the old one (US-146): that is their account too
+        await using (NpgsqlCommand merged = s.Command("SELECT 1 FROM ar.credit_account WHERE tenant_customer_id IN (SELECT old_membership_id FROM cid.membership_alias WHERE new_membership_id = $1)"))
+        {
+            merged.Parameters.Add(new NpgsqlParameter { Value = tenantCustomerId });
+            if (await merged.ExecuteScalarAsync(cancellationToken) is not null) return new CreditResult(CreditOutcome.AccountExists);
+        }
+
         Guid id = Guid.CreateVersion7();
         byte[] hash = protector.IdentityHash(identity.NationalId!);
         await using (NpgsqlCommand ins = s.Command(

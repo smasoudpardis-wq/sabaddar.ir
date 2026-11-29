@@ -12,7 +12,7 @@ public sealed class PostgresCreditLedger : ICreditLedger
     public async Task<CreditAccountView?> ForCustomerAsync(IUnitOfWorkScope scope, Guid tenantCustomerId, CancellationToken cancellationToken)
     {
         await using NpgsqlCommand cmd = ((PostgresUnitOfWorkScope)scope).Command(
-            "SELECT id, tenant_customer_id, masked_name, credit_limit, outstanding, payment_term_days, block_on_overdue, status, version FROM ar.credit_account WHERE tenant_customer_id = $1");
+            "SELECT id, tenant_customer_id, masked_name, credit_limit, outstanding, payment_term_days, block_on_overdue, status, version FROM ar.credit_account WHERE tenant_customer_id IN (SELECT $1::uuid UNION SELECT old_membership_id FROM cid.membership_alias WHERE new_membership_id = $1) ORDER BY created_at LIMIT 1");
         cmd.Parameters.Add(new NpgsqlParameter { Value = tenantCustomerId });
         await using NpgsqlDataReader r = await cmd.ExecuteReaderAsync(cancellationToken);
         return await r.ReadAsync(cancellationToken)
@@ -30,7 +30,7 @@ public sealed class PostgresCreditLedger : ICreditLedger
         bool blocks;
         string status;
         await using (NpgsqlCommand lck = s.Command(
-                         "SELECT id, credit_limit, outstanding, payment_term_days, block_on_overdue, status FROM ar.credit_account WHERE tenant_customer_id = $1 FOR UPDATE"))
+                         "SELECT id, credit_limit, outstanding, payment_term_days, block_on_overdue, status FROM ar.credit_account WHERE tenant_customer_id IN (SELECT $1::uuid UNION SELECT old_membership_id FROM cid.membership_alias WHERE new_membership_id = $1) ORDER BY created_at LIMIT 1 FOR UPDATE"))
         {
             lck.Parameters.Add(new NpgsqlParameter { Value = tenantCustomerId });
             await using NpgsqlDataReader r = await lck.ExecuteReaderAsync(cancellationToken);

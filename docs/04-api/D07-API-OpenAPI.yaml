@@ -7344,6 +7344,92 @@ paths:
       x-requirements:
       - CUS-002.1
       x-audited: true
+  /c/me/merge/otp:
+    post:
+      operationId: portalStartMergeOtp
+      tags:
+      - Portal
+      summary: ارسال OTP به شماره‌ی دوم برای ادغام هویت‌ها
+      security: *id005
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PortalOtpStart'
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OtpChallenge'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          description: Unexpected error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-idempotent: false
+      x-requirements:
+      - CUS-008
+      x-rate-limit-class: otp
+  /c/me/merge:
+    post:
+      operationId: portalMerge
+      tags:
+      - Portal
+      summary: ادغام هویت دوم در هویت فعلی با اثبات مالکیت هر دو شماره
+      description: The caller proved the first number by being signed in and proves the second one with its OTP. Then, store
+        by store, the old identity's membership moves to this one, or, where this one is a member too, ends and becomes an
+        alias of it; finally the number, the public code and the open QRs move and the old identity is marked Merged. Each
+        step may be repeated if the call stopped half-way.
+      security: *id005
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PortalOtpVerify'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MergeResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          description: Unexpected error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-idempotent: false
+      x-requirements:
+      - CUS-008
+      - AT-128
+      x-audited: true
+      x-rate-limit-class: otp
   /c/me/qr:
     post:
       operationId: portalIssueQr
@@ -12465,6 +12551,20 @@ components:
       - challengeId
       - code
       - consents
+    MergeResult:
+      type: object
+      additionalProperties: false
+      properties:
+        mergedStores:
+          type: integer
+          format: int32
+        sharedStores:
+          type: integer
+          format: int32
+          description: 'stores where both identities were members: those memberships were joined'
+      required:
+      - mergedStores
+      - sharedStores
     Money:
       type: string
       pattern: ^-?[0-9]{1,19}$
@@ -16573,6 +16673,15 @@ x-error-catalog:
   no-open-shift:
     status: 409
     meaning: The cashier has no open shift for the cash (BR-050)
+  nothing-to-merge:
+    status: 422
+    meaning: No other identity has this number (CUS-008)
+  same-customer:
+    status: 409
+    meaning: The number already belongs to the signed-in identity
+  merge-in-progress:
+    status: 409
+    meaning: This identity is already being merged into another one
   no-credit-account:
     status: 409
     meaning: The customer has no credit account (BR-080)

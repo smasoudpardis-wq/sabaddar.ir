@@ -61,6 +61,7 @@ builder.Services.AddSingleton<IRetention, RetailCloud.Platform.Infrastructure.Po
         builder.Services.AddSingleton<IMemberships, RetailCloud.CustomerIdentity.Infrastructure.PostgresMemberships>();
         builder.Services.AddSingleton<ICustomerLinks, RetailCloud.CustomerIdentity.Infrastructure.PostgresCustomerLinks>();
         builder.Services.AddSingleton<IStoreMembers, RetailCloud.CustomerIdentity.Infrastructure.PostgresStoreMembers>();
+        builder.Services.AddSingleton<ICustomerMerges, RetailCloud.CustomerIdentity.Infrastructure.PostgresCustomerMerges>();
         if (builder.Configuration["Notifications:Sms:BaseUrl"] is { Length: > 0 } smsUrl)
         {
             builder.Services.AddSingleton<IOtpSender>(_ => new RetailCloud.Api.SmsOtpSender(
@@ -1319,6 +1320,81 @@ customerApi.MapDelete("/memberships/{membershipId:guid}", async (Guid membership
         return left ? Results.NoContent() : Problems.NotFound(http);
     })
     .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy);
+
+// ---------------- US-146 / CUS-008: the person proves the second number too, then both identities are one. The code of the second number is asked
+// for here (same limits as signing in); the first number is proved by the session they are signed in with.
+customerApi.MapPost("/me/merge/otp", async (PortalOtpStartInput body, IUnitOfWork uow, HttpContext http, CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<IContactProtector>() is null) return CustomerAuthOff(http);
+        if (!PhoneNumber.TryNormalize(body.Phone, out string phone))
+        {
+            return Problems.Validation(http, new Dictionary<string, string[]> { ["phone"] = ["an Iranian mobile number (09xx xxx xxxx)"] });
+        }
+
+        return await StartOtpFor(phone, uow, http, ct);
+    })
+    .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy).RequireRateLimiting(RateLimits.Otp);
+
+customerApi.MapPost("/me/merge", async (PortalOtpVerifyInput body, IUnitOfWork uow, HttpContext http, CancellationToken ct) =>
+    {
+        var sp = http.RequestServices;
+        if (sp.GetService<IContactProtector>() is not { } protector || sp.GetService<ICustomerMerges>() is not { } merges || sp.GetService<ICustomerLinks>() is not { } links)
+        {
+            return CustomerAuthOff(http);
+        }
+
+        if (!Guid.TryParse(http.User.FindFirst("sub")?.Value, out Guid mine)) return Problems.Create(http, StatusCodes.Status401Unauthorized, "invalid-token", "Not signed in");
+        if (body.ChallengeId is null || body.Code is not { Length: OtpPolicy.Digits } code || !code.All(char.IsAsciiDigit))
+        {
+            return Problems.Validation(http, new Dictionary<string, string[]> { ["code"] = [$"{OtpPolicy.Digits} digits"] });
+        }
+
+        // 1. the code of the second number (a wrong try is counted; the proof is spent once)
+        IOtpChallenges challenges = sp.GetRequiredService<IOtpChallenges>();
+        (int? remaining, CustomerView? other, bool known) = await uow.ExecuteWithoutTenantAsync(null, async (s, c) =>
+        {
+            (int? left, OtpChallengeState? state) = await CheckOtpAsync(s, protector, challenges, body.ChallengeId.Value, code, c);
+            if (state is null) return (left, (CustomerView?)null, false);
+            return ((int?)null, await links.FindByPhoneHashAsync(s, state.PhoneHash, c), true);
+        }, ct);
+        if (!known)
+        {
+            return Problems.WithContext(http, StatusCodes.Status422UnprocessableEntity, "otp-invalid", "The code is wrong or expired", new { attemptsRemaining = remaining ?? 0 });
+        }
+
+        if (other is null) return Problems.Create(http, StatusCodes.Status422UnprocessableEntity, "nothing-to-merge", "No other identity has this number");
+        if (other.Id == mine) return Problems.Create(http, StatusCodes.Status409Conflict, "same-customer", "This number is already yours");
+
+        // 2. record it, then one store at a time, then the global part: each step is repeatable if the call stops half-way
+        var actor = new AuditActor(mine, "Customer", [], null, null, ClientIp(http));
+        (Guid? mergeId, IReadOnlyList<(Guid TenantId, Guid MembershipId)> stores) = await uow.ExecuteWithoutTenantAsync(null, async (s, c) =>
+        {
+            IReadOnlyList<(Guid, Guid)> of = await merges.MembershipsOfAsync(s, other.Id, c);
+            return (await merges.BeginAsync(s, other.Id, mine, of.Count, c), of);
+        }, ct);
+        if (mergeId is not { } merge) return Problems.Create(http, StatusCodes.Status409Conflict, "merge-in-progress", "This identity is being merged into another one");
+
+        int aliased = 0;
+        foreach ((Guid tenant, Guid membership) in stores)
+        {
+            await uow.ExecuteAsync(new FixedTenantContext(new TenantId(tenant)), async (s, c) =>
+            {
+                (MembershipMove move, Guid survivor) = await merges.MoveMembershipAsync(s, membership, mine, merge, c);
+                if (move == MembershipMove.Aliased) aliased++;
+                await Audit(http, s, actor, new AuditEntry("customer.merged", "CustomerMembership", survivor.ToString(), "CUS-008",
+                    new { oldMembershipId = membership, move = move.ToString(), mergeId = merge }), c);
+                return 0;
+            }, ct);
+        }
+
+        await uow.ExecuteWithoutTenantAsync(null, async (s, c) =>
+        {
+            await merges.FinishAsync(s, other.Id, mine, c);
+            return 0;
+        }, ct);
+        return Results.Ok(new { mergedStores = stores.Count, sharedStores = aliased });
+    })
+    .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy).RequireRateLimiting(RateLimits.Otp);
 
 customerApi.MapPost("/me/qr", async (IUnitOfWork uow, HttpContext http, CancellationToken ct) =>
     {

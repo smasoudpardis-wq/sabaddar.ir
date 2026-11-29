@@ -491,6 +491,8 @@ CALL core.enable_tenant_rls('sales.sale');   -- ENABLE + FORCE + policy tenant_i
 
 **پیاده‌سازی (US-125):** `ar.credit_policy` (یک ردیف برای هر فروشگاه: `auto_block_days`، `remind_before_days`، `remind_after_days`؛ تهی = خاموش) و ستون `ar.credit_account.reactivated_on` (روزی که مدیر مسدودی را برداشت). `rc_worker` فقط ستون‌های `status` و `version` حساب را می‌تواند عوض کند و در `credit_account_change` درج کند؛ یادآوری‌ها از `notif.notification` (کلید یکتای منبع `DueReminder:Before|After`) یک بار می‌روند.
 
+**پیاده‌سازی (US-146):** `cid.customer_merge` (هر هویت فقط یک‌بار ادغام می‌شود: `UNIQUE (from_customer)`) و `cid.membership_alias` (فروشگاهی: عضویت قدیم ← عضویت جایگزین؛ RLS) تاریخچه‌ی ادغام و نگاشت ارجاع‌ها هستند. `cid.global_customer` حالا `CHECK` دارد که `Merged` دقیقاً وقتی است که `merged_into` پر باشد و هیچ هویتی در خودش ادغام نمی‌شود. دفتر نسیه ارجاع قدیمی را از راه Alias می‌یابد.
+
 ---
 
 ## 10. نقشه حفاظت داده (Data Protection Map)

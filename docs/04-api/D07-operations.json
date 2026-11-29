@@ -2138,6 +2138,34 @@
   "idempotent": false
  },
  {
+  "operationId": "portalStartMergeOtp",
+  "method": "POST",
+  "path": "/c/me/merge/otp",
+  "permission": null,
+  "allowedWhenReadOnly": false,
+  "scope": null,
+  "pathParams": [],
+  "bodyProps": [
+   "captchaToken",
+   "phone"
+  ],
+  "idempotent": false
+ },
+ {
+  "operationId": "portalMerge",
+  "method": "POST",
+  "path": "/c/me/merge",
+  "permission": null,
+  "allowedWhenReadOnly": false,
+  "scope": null,
+  "pathParams": [],
+  "bodyProps": [
+   "challengeId",
+   "code"
+  ],
+  "idempotent": false
+ },
+ {
   "operationId": "portalIssueQr",
   "method": "POST",
   "path": "/c/me/qr",

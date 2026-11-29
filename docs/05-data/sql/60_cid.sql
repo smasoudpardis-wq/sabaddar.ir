@@ -7,7 +7,8 @@ CREATE TABLE cid.global_customer (
   public_code text NOT NULL UNIQUE CHECK (public_code ~ '^CU-[0-9A-HJKMNP-TV-Z]{8}$'),  -- Crockford Base32
   status      text NOT NULL DEFAULT 'Active' CHECK (status IN ('Active','Merged','Anonymized')),
   merged_into uuid REFERENCES cid.global_customer(id),
-  created_at  timestamptz NOT NULL DEFAULT now()
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  CHECK ((status = 'Merged') = (merged_into IS NOT NULL) AND merged_into IS DISTINCT FROM id)
 );
 
 -- DI-061: a public code is never reissued, even after rotation.
@@ -129,6 +130,33 @@ CREATE TABLE cid.join_request (
   CHECK (expires_at > created_at AND expires_at <= created_at + interval '1 hour')
 );
 CALL core.enable_tenant_rls('cid.join_request');
+
+-- US-146 / CUS-008: two identities of one person made one, only after the person proved both numbers with an OTP. The merged identity stays
+-- as a row (status Merged, merged_into) so nothing that pointed at it dangles.
+CREATE TABLE cid.customer_merge (
+  id             uuid PRIMARY KEY,
+  from_customer  uuid NOT NULL UNIQUE REFERENCES cid.global_customer(id),   -- an identity is merged away once
+  into_customer  uuid NOT NULL REFERENCES cid.global_customer(id),
+  memberships    int  NOT NULL CHECK (memberships >= 0),
+  merged_at      timestamptz NOT NULL DEFAULT now(),
+  CHECK (from_customer <> into_customer)
+);
+-- Where two memberships of one store became one: the old id (still on sales and credit accounts) and the one that replaced it. Tenant data.
+CREATE TABLE cid.membership_alias (
+  tenant_id         uuid NOT NULL,
+  old_membership_id uuid NOT NULL,
+  new_membership_id uuid NOT NULL,
+  merge_id          uuid NOT NULL REFERENCES cid.customer_merge(id),
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, old_membership_id),
+  FOREIGN KEY (tenant_id, old_membership_id) REFERENCES cid.tenant_customer_membership (tenant_id, id),
+  FOREIGN KEY (tenant_id, new_membership_id) REFERENCES cid.tenant_customer_membership (tenant_id, id),
+  CHECK (old_membership_id <> new_membership_id)
+);
+CALL core.enable_tenant_rls('cid.membership_alias');
+CREATE INDEX ix_membership_alias_new ON cid.membership_alias (tenant_id, new_membership_id);
+GRANT SELECT, INSERT ON cid.customer_merge, cid.membership_alias TO rc_app;
+GRANT SELECT ON cid.customer_merge, cid.membership_alias TO rc_worker;
 
 GRANT USAGE ON SCHEMA cid TO rc_app, rc_worker;
 GRANT SELECT, INSERT, UPDATE ON cid.global_customer, cid.public_code_registry, cid.verified_contact,
