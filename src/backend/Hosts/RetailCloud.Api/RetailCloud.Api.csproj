@@ -14,5 +14,6 @@
     <ProjectReference Include="../../Modules/Accounting/Accounting.Infrastructure/Accounting.Infrastructure.csproj" />
     <ProjectReference Include="../../Modules/Notifications/Notifications.Infrastructure/Notifications.Infrastructure.csproj" />
     <ProjectReference Include="../../Modules/CustomerIdentity/CustomerIdentity.Infrastructure/CustomerIdentity.Infrastructure.csproj" />
+    <ProjectReference Include="../../Modules/Receivables/Receivables.Infrastructure/Receivables.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

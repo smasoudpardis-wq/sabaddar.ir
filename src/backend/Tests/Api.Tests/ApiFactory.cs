@@ -57,6 +57,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Auth:Customer:Key", CustomerKey);
         builder.UseSetting("CustomerIdentity:EncryptionKey", CustomerKey);
         builder.UseSetting("CustomerIdentity:IndexKey", CustomerIndexKey);
+        builder.UseSetting("Receivables:EncryptionKey", CustomerKey);
+        builder.UseSetting("Receivables:IndexKey", CustomerIndexKey);
         builder.UseSetting("Network:TrustedProxies", "*"); // TestServer has no peer address; the tests act as the BFF
         builder.ConfigureTestServices(services =>
         {

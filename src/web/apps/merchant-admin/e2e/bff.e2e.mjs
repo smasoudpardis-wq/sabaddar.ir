@@ -908,6 +908,34 @@ try {
   await page.goto(BFF);
   await page.getByTestId('logout').waitFor();
 
+  // CA01–CA03 US-121: a member gets a credit account: a wrong national code is refused, the identity is never shown back (masked name only),
+  // and a limit raised past the threshold waits for another manager (CRD-001, BR-080, BR-081, AT-300)
+  await page.goto(`${BFF}/credit-accounts`);
+  await page.getByTestId('credit-code').waitFor();
+  await page.getByTestId('credit-code').fill('CU-E2ECRD23');
+  await page.getByTestId('credit-find').click();
+  await page.getByTestId('credit-form').waitFor();
+  await page.getByTestId('credit-name').fill('محمد رضایی');
+  await page.getByTestId('credit-national').fill('1234567890');
+  await page.getByTestId('credit-limit').fill('5000000');
+  await page.getByTestId('credit-create').click();
+  const creditBad = ((await page.getByTestId('credit-error').textContent()) ?? '');
+  check('CA01', 'a national code with a wrong control digit is refused', creditBad.includes('معتبر نیست'), creditBad);
+  await page.getByTestId('credit-national').fill('0499370899');
+  await page.getByTestId('credit-create').click();
+  await page.getByTestId('credit-accounts').waitFor();
+  const creditRow = ((await page.getByTestId('credit-accounts').textContent()) ?? '');
+  check('CA02', 'the account is listed with the masked name only; the national code and the full name are never shown',
+    creditRow.includes('م***') && !creditRow.includes('0499370899') && !creditRow.includes('۰۴۹۹۳۷۰۸۹۹') && !creditRow.includes('رضایی'), creditRow);
+  await page.locator('[data-testid^="credit-newlimit-"]').first().fill('90000000');
+  await page.locator('[data-testid^="credit-setlimit-"]').first().click();
+  await page.getByTestId('credit-raise-pending').waitFor();
+  check('CA03', 'a limit raised past the threshold waits for another manager instead of being applied',
+    ((await page.getByTestId('credit-accounts').textContent()) ?? '').includes('۵٬۰۰۰٬۰۰۰'), '');
+  await shot(page, 'credit-accounts');
+  await page.goto(BFF);
+  await page.getByTestId('logout').waitFor();
+
   // SM01–SM02 US-152: the store signs its SMS with its own name and signature; the preview follows, a link is refused (NOT-009, AT-147)
   await page.goto(`${BFF}/sms-templates`);
   await page.getByTestId('tpl-receipt').waitFor();

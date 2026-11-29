@@ -138,6 +138,29 @@ SH
 chmod +x "$LOGS/start-bff.sh" "$LOGS/restart-bff.sh"
 # customer sign-in keys (US-141): throw-away values for this run only, never a real key
 CUSTOMER_DEV_KEY=$(head -c 32 /dev/urandom | base64)
+# US-121: one customer who is already a member of store A (the credit-account page finds them by their public code). The phone is
+# sealed and indexed with the same throw-away key the API runs with, exactly as the API does (AES-256-GCM nonce||tag||cipher, HMAC blind index).
+SEED_CUSTOMER=$(CUSTOMER_DEV_KEY="$CUSTOMER_DEV_KEY" node -e '
+  const c = require("node:crypto"); const key = Buffer.from(process.env.CUSTOMER_DEV_KEY, "base64"); const phone = "+989121110001";
+  const nonce = c.randomBytes(12); const ci = c.createCipheriv("aes-256-gcm", key, nonce); const enc = Buffer.concat([ci.update(phone, "utf8"), ci.final()]);
+  const sealed = Buffer.concat([nonce, ci.getAuthTag(), enc]);
+  const hash = c.createHmac("sha256", key).update("phone\0" + phone).digest();
+  console.log(sealed.toString("hex") + " " + hash.toString("hex"))')
+psql -v ON_ERROR_STOP=1 -q -d "$DB" <<SQL
+SET session_replication_role = replica;
+DELETE FROM ar.credit_account_change WHERE tenant_id = '$T1';
+DELETE FROM ar.receivable_entry WHERE tenant_id = '$T1';
+DELETE FROM ar.credit_account WHERE tenant_id = '$T1';
+DELETE FROM cid.tenant_customer_membership WHERE tenant_id = '$T1';
+DELETE FROM cid.verified_contact WHERE global_customer_id = '0194f000-0000-7000-8000-0000000000e1';
+DELETE FROM cid.global_customer WHERE id = '0194f000-0000-7000-8000-0000000000e1';
+DELETE FROM cid.verified_contact WHERE lookup_hash = decode(split_part('$SEED_CUSTOMER', ' ', 2), 'hex');
+SET session_replication_role = origin;
+INSERT INTO cid.global_customer (id, public_code) VALUES ('0194f000-0000-7000-8000-0000000000e1', 'CU-E2ECRD23');
+INSERT INTO cid.verified_contact (id, global_customer_id, contact_type, value_enc, lookup_hash, verified_at)
+  VALUES ('0194f000-0000-7000-8000-0000000000e2', '0194f000-0000-7000-8000-0000000000e1', 'Mobile', decode(split_part('$SEED_CUSTOMER', ' ', 1), 'hex'), decode(split_part('$SEED_CUSTOMER', ' ', 2), 'hex'), now());
+INSERT INTO cid.tenant_customer_membership (tenant_id, id, global_customer_id, join_source) VALUES ('$T1', '0194f000-0000-7000-8000-0000000000e3', '0194f000-0000-7000-8000-0000000000e1', 'Pos');
+SQL
 WORKER_PG=$(printf '%s' "$RC_TEST_PG" | sed 's/Username=rc_app_test;Password=rc_app_test/Username=rc_worker_test;Password=rc_worker_test/')
 # next-server can outlive its process group after a restart; free the ports too so the next run starts clean.
 free_ports() { for p in 3000 5080; do pid=$( (command -v fuser >/dev/null && fuser -n tcp "$p" 2>/dev/null) || true); [ -n "$pid" ] && kill $pid 2>/dev/null || true; done; }
@@ -153,7 +176,7 @@ trap cleanup EXIT
   || { echo "accounting setup failed"; tail -30 "$LOGS/setup-accounting.log"; exit 1; }
 ( cd "$BACKEND" && exec setsid env ASPNETCORE_URLS=http://127.0.0.1:5080 ASPNETCORE_ENVIRONMENT=Development \
   Auth__Merchant__Authority="$ISSUER" Auth__Merchant__RequireHttpsMetadata=false ConnectionStrings__Main="$RC_TEST_PG" \
-  Auth__Customer__Key="$CUSTOMER_DEV_KEY" CustomerIdentity__EncryptionKey="$CUSTOMER_DEV_KEY" CustomerIdentity__IndexKey="$CUSTOMER_DEV_KEY" \
+  Auth__Customer__Key="$CUSTOMER_DEV_KEY" CustomerIdentity__EncryptionKey="$CUSTOMER_DEV_KEY" CustomerIdentity__IndexKey="$CUSTOMER_DEV_KEY" Receivables__EncryptionKey="$CUSTOMER_DEV_KEY" Receivables__IndexKey="$CUSTOMER_DEV_KEY" \
   dotnet run --no-build --no-launch-profile --project Hosts/RetailCloud.Api >"$LOGS/api.log" 2>&1 ) & API_PID=$!
 ( cd "$BACKEND" && exec setsid env DOTNET_ENVIRONMENT=Development ConnectionStrings__Main="$WORKER_PG" \
   dotnet run --no-build --no-launch-profile --project Hosts/RetailCloud.Workers >"$LOGS/workers.log" 2>&1 ) & WORKERS_PID=$!

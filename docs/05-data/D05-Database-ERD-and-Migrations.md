@@ -481,6 +481,8 @@ CALL core.enable_tenant_rls('sales.sale');   -- ENABLE + FORCE + policy tenant_i
 
 **پیاده‌سازی (US-173):** کف و پیش‌فرض هر دسته در `platform.retention_policy` (نسخه‌دار؛ نسخه‌ی بعدی با `valid_from`)؛ فروشگاه فقط با `platform.tenant_retention` بیشتر از کف نگه می‌دارد (`RC036` برای کمتر). اپراتور Legal Hold را فقط با `platform.set_legal_hold` / `release_legal_hold` می‌گذارد و برمی‌دارد. نگهبان `platform.retention_delete_guard` (BEFORE DELETE) هر حذفی را که داخل مدت اعمال‌شده یا زیر Legal Hold باشد با `RC036` رد می‌کند؛ Job شبانه‌ی Workers (`RetentionJob`) پیامک‌های پایان‌یافته‌ی قدیمی را حذف و هر اجرا را در `platform.retention_run` ثبت می‌کند. دسته‌های بایگانی‌شونده (اسناد مالی، صورتحساب، گردش انبار، ممیزی) فعلاً Job حذف ندارند و فقط نگهبان برای آن‌ها آماده است.
 
+**پیاده‌سازی (US-121):** `ar.credit_account` هویت اعتباری را فقط رمزنگاری‌شده (`credit_identity_enc`، AES-256-GCM) نگه می‌دارد؛ `identity_hash` (HMAC کلیددار کد ملی) یک حساب برای هر شخص را تضمین می‌کند (`UNIQUE (tenant_id, identity_hash)`)، `masked_name` تنها نامی است که نمایش داده می‌شود. نگهبان `cid`-سمت `ar.credit_account_member_guard` عضو فعال همان فروشگاه را الزامی می‌کند (`RC038`)؛ `ar.credit_account_guard` هویت و مالک را ثابت نگه می‌دارد، حساب بسته را قفل می‌کند و بستن حساب دارای مانده را رد می‌کند (`RC038`). `ar.credit_account_change` تاریخچه‌ی فقط‌افزودنی هر تغییر سقف، مهلت، مسدودی و وضعیت با دلیل و تأیید است.
+
 ---
 
 ## 10. نقشه حفاظت داده (Data Protection Map)

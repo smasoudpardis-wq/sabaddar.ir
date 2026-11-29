@@ -7,6 +7,7 @@ using Microsoft.Extensions.Caching.Memory;
 using RetailCloud.IdentityAccess.Application;
 using RetailCloud.IdentityAccess.Infrastructure;
 using RetailCloud.CustomerIdentity.Application;
+using RetailCloud.Receivables.Application;
 using RetailCloud.Notifications.Application;
 using RetailCloud.Platform.Application;
 using RetailCloud.Platform.Infrastructure;
@@ -71,6 +72,16 @@ builder.Services.AddSingleton<IRetention, RetailCloud.Platform.Infrastructure.Po
         {
             builder.Services.AddSingleton<IOtpSender, RetailCloud.CustomerIdentity.Infrastructure.LogOtpSender>();
         }
+    }
+}
+
+// US-121: credit accounts. Off until their identity keys are configured: the endpoints then answer 503 credit-not-configured.
+{
+    string? encKey = builder.Configuration["Receivables:EncryptionKey"], idxKey = builder.Configuration["Receivables:IndexKey"];
+    if (encKey is { Length: >= 44 } && idxKey is { Length: >= 44 })
+    {
+        builder.Services.AddSingleton<IIdentityProtector>(RetailCloud.Receivables.Infrastructure.AesIdentityProtector.FromBase64(encKey, idxKey));
+        builder.Services.AddSingleton<ICreditAccounts, RetailCloud.Receivables.Infrastructure.PostgresCreditAccounts>();
     }
 }
 
@@ -702,6 +713,149 @@ static object SmsTemplateJson(TemplateOverrideView v)
         preview = NotificationTemplates.Render(v.Code, 1, payload, new TemplateOverride(v.StoreName, v.Signature)),
     };
 }
+
+// ---------------- US-121: credit accounts (CRD-001, BR-080, BR-081, AB-07). A limit that rises by more than the threshold needs a manager's
+// approval (D-61); Receivables:LimitApprovalThreshold (rials, default 50,000,000) until it is a tenant setting.
+long creditApprovalThreshold = builder.Configuration.GetValue<long?>("Receivables:LimitApprovalThreshold") ?? CreditRules.DefaultApprovalThreshold;
+
+object CreditAccountJson(CreditAccountView a) => new
+{
+    a.Id, a.TenantCustomerId, a.MaskedName, creditLimit = Money(a.CreditLimit), outstanding = Money(a.Outstanding), available = Money(a.Available),
+    a.PaymentTermDays, a.BlockOnOverdue, a.Status, oldestOverdueDueDate = a.OldestOverdueDueDate, version = a.Version,
+};
+
+IResult CreditOff(HttpContext http) =>
+    Problems.Create(http, StatusCodes.Status503ServiceUnavailable, "credit-not-configured", "Credit accounts are not available yet");
+
+IResult CreditProblem(HttpContext http, CreditOutcome outcome) => outcome switch
+{
+    CreditOutcome.NotFound => Problems.NotFound(http),
+    CreditOutcome.NotMember => Problems.Create(http, StatusCodes.Status409Conflict, "not-a-member", "The customer is not a member of this store (BR-080)"),
+    CreditOutcome.AccountExists => Problems.Create(http, StatusCodes.Status409Conflict, "credit-account-exists", "This customer already has a credit account"),
+    CreditOutcome.IdentityUsed => Problems.Create(http, StatusCodes.Status409Conflict, "credit-identity-used", "This identity already has a credit account (AB-07)"),
+    CreditOutcome.VersionConflict => Problems.Create(http, StatusCodes.Status409Conflict, "version-conflict", "The account changed; reload and retry"),
+    CreditOutcome.HasBalance => Problems.Create(http, StatusCodes.Status409Conflict, "credit-account-has-balance", "An account with a balance is not closed"),
+    CreditOutcome.Closed => Problems.Create(http, StatusCodes.Status409Conflict, "credit-account-closed", "A closed account does not change"),
+    _ => throw new InvalidOperationException($"credit outcome {outcome}"),
+};
+
+// the manager's approval for a limit raised past the threshold: consumed here (the caller's transaction rolls it back with a failure),
+// or asked for in a transaction of its own and answered with 409 approval-required
+async Task<(IResult? Problem, Guid? ApprovalId)> CreditLimitApproval(HttpContext http, IUnitOfWorkScope scope, RequestContext ctx, Guid resource, long oldLimit, long newLimit,
+    string reason, CancellationToken ct)
+{
+    if (!CreditRules.NeedsApproval(oldLimit, newLimit, creditApprovalThreshold)) return (null, null);
+    var ask = new ApprovalAsk(Permissions.CreditAccountManage, "CreditAccount", CreditRules.Binding(resource, newLimit), ScopeRef.Tenant, "limit-increase",
+        Money(newLimit - oldLimit), Money(creditApprovalThreshold), reason);
+    IApprovals approvals = http.RequestServices.GetRequiredService<IApprovals>();
+    if (Guid.TryParse(http.Request.Headers["X-Approval-Id"], out Guid given) && await approvals.ConsumeAsync(scope, given, ask, ctx.User!.Value, ct)) return (null, given);
+    if (given != Guid.Empty && await approvals.GetAsync(scope, given, ct) is { Status: "Pending" } open
+        && open.RequestedBy == ctx.User!.Value.Value && open.ResourceId == ask.ResourceId && open.Value == ask.Value)
+    {
+        return (Problems.ApprovalRequired(http, given, ask.Condition, ask.Value, ask.Limit), null);
+    }
+
+    Guid requested = await http.RequestServices.GetRequiredService<IUnitOfWork>().ExecuteAsync(ctx, (s, c) => approvals.RequestAsync(s, ask, ctx.User!.Value, c), ct);
+    return (Problems.ApprovalRequired(http, requested, ask.Condition, ask.Value, ask.Limit), null);
+}
+
+v1.MapIdempotentPost<CreditAccountCreateInput>("/credit-accounts", "credit.create-account", async (body, scope, http, ct) =>
+    {
+        if (http.RequestServices.GetService<ICreditAccounts>() is not { } accounts || http.RequestServices.GetService<IIdentityProtector>() is not { })
+        {
+            return CommandResult.Fail(CreditOff(http));
+        }
+
+        RequestContext ctx = http.RequestServices.GetRequiredService<RequestContext>();
+        var errors = new Dictionary<string, string[]>();
+        if (body.TenantCustomerId is null) errors["tenantCustomerId"] = ["required"];
+        long limit = 0;
+        if (!TryMoney(body.CreditLimit, false, out limit) || !CreditRules.ValidLimit(limit)) errors["creditLimit"] = ["rial string, 0 up to 1,000,000,000,000"];
+        int term = body.PaymentTermDays ?? CreditRules.DefaultTermDays;
+        if (!CreditRules.ValidTerm(term)) errors["paymentTermDays"] = ["0-365"];
+        var identity = body.CreditIdentity is { } ci ? new CreditIdentity(ci.Type ?? "", ci.FullName ?? "", ci.NationalId, ci.EconomicCode) : null;
+        foreach (var (field, why) in CreditRules.Validate(identity)) errors[field] = [why];
+        if (errors.Count > 0) return CommandResult.Fail(Problems.Validation(http, errors));
+
+        var (needed, approvalId) = await CreditLimitApproval(http, scope, ctx, body.TenantCustomerId!.Value, 0, limit, "حساب اعتباری جدید", ct);
+        if (needed is not null) return CommandResult.Fail(needed);
+        CreditResult r = await accounts.CreateAsync(scope, body.TenantCustomerId.Value, identity!, limit, term, body.BlockOnOverdue ?? true, approvalId, ctx.User!.Value.Value, ct);
+        if (r.Outcome != CreditOutcome.Done) return CommandResult.Fail(CreditProblem(http, r.Outcome));
+        await Audit(http, scope, ActorOf(ctx, http), new AuditEntry("credit.account.created", "CreditAccount", r.Account!.Id.ToString(),
+            Details: new { r.Account.TenantCustomerId, creditLimit = Money(limit), term, identityType = identity!.Type, approvalId }), ct);
+        return CommandResult.Created(CreditAccountJson(r.Account));
+    })
+    .RequirePermission(Permissions.CreditAccountManage);
+
+v1.MapGet("/credit-accounts", async (string? status, string? cursor, int? limit, RequestContext ctx, IUnitOfWork uow, HttpContext http, CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<ICreditAccounts>() is not { } accounts) return CreditOff(http);
+        int size = limit ?? 50;
+        Guid? after = null;
+        var errors = new Dictionary<string, string[]>();
+        if (size is < 1 or > 200) errors["limit"] = ["Must be 1-200"];
+        if (status is not null && !CreditRules.Statuses.Contains(status)) errors["status"] = ["Active|Suspended|Closed"];
+        if (cursor is not null)
+        {
+            if (Guid.TryParse(cursor, out Guid c)) after = c;
+            else errors["cursor"] = ["Invalid cursor"];
+        }
+
+        if (errors.Count > 0) return Problems.Validation(http, errors);
+        IReadOnlyList<CreditAccountView> rows = await uow.ExecuteAsync(ctx, (s, c) => accounts.ListAsync(s, status, after, size + 1, c), ct);
+        bool more = rows.Count > size;
+        CreditAccountView[] page = [.. rows.Take(size)];
+        return Results.Ok(new { items = page.Select(CreditAccountJson), page = new { nextCursor = more ? page[^1].Id.ToString() : null, hasMore = more } });
+    })
+    .RequirePermission(Permissions.CreditAccountManage);
+
+v1.MapGet("/credit-accounts/{creditAccountId:guid}", async (Guid creditAccountId, RequestContext ctx, IUnitOfWork uow, HttpContext http, CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<ICreditAccounts>() is not { } accounts) return CreditOff(http);
+        return await uow.ExecuteAsync(ctx, (s, c) => accounts.GetAsync(s, creditAccountId, c), ct) is { } a ? Results.Ok(CreditAccountJson(a)) : Problems.NotFound(http);
+    })
+    .RequirePermission(Permissions.CreditAccountManage);
+
+v1.MapPatch("/credit-accounts/{creditAccountId:guid}", async (Guid creditAccountId, CreditAccountUpdateInput body, RequestContext ctx, IUnitOfWork uow, HttpContext http,
+        CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<ICreditAccounts>() is not { } accounts) return CreditOff(http);
+        var errors = new Dictionary<string, string[]>();
+        if (body.ExpectedVersion is null) errors["expectedVersion"] = ["required"];
+        long newLimit = 0;
+        if (body.CreditLimit is not null && (!TryMoney(body.CreditLimit, false, out newLimit) || !CreditRules.ValidLimit(newLimit))) errors["creditLimit"] = ["rial string, 0 up to 1,000,000,000,000"];
+        if (body.PaymentTermDays is { } days && !CreditRules.ValidTerm(days)) errors["paymentTermDays"] = ["0-365"];
+        if (body.Status is not null && !CreditRules.Statuses.Contains(body.Status)) errors["status"] = ["Active|Suspended|Closed"];
+        if (body.Reason is { Length: > 500 }) errors["reason"] = ["up to 500 characters"];
+        if (body.CreditLimit is null && body.PaymentTermDays is null && body.Status is null && body.BlockOnOverdue is null) errors["body"] = ["nothing to change"];
+        if (errors.Count > 0) return Problems.Validation(http, errors);
+
+        IResult? approvalProblem = null;
+        CreditResult result = await uow.ExecuteAsync(ctx, async (s, c) =>
+        {
+            CreditAccountView? current = await accounts.GetAsync(s, creditAccountId, c);
+            if (current is null) return new CreditResult(CreditOutcome.NotFound);
+            Guid? approvalId = null;
+            if (body.CreditLimit is not null)
+            {
+                (approvalProblem, approvalId) = await CreditLimitApproval(http, s, ctx, creditAccountId, current.CreditLimit, newLimit, body.Reason ?? "تغییر سقف اعتبار", c);
+                if (approvalProblem is not null) return new CreditResult(CreditOutcome.Done);
+            }
+
+            CreditResult r = await accounts.ChangeAsync(s, creditAccountId, new CreditChange(body.ExpectedVersion!.Value, body.CreditLimit is null ? null : newLimit,
+                body.PaymentTermDays, body.Status, body.BlockOnOverdue, body.Reason, approvalId), ctx.User!.Value.Value, c);
+            if (r.Outcome == CreditOutcome.Done)
+            {
+                await Audit(http, s, ActorOf(ctx, http), new AuditEntry("credit.account.changed", "CreditAccount", creditAccountId.ToString(), body.Reason,
+                    new { creditLimit = body.CreditLimit, body.PaymentTermDays, body.Status, body.BlockOnOverdue, approvalId }), c);
+            }
+
+            return r;
+        }, ct);
+        if (approvalProblem is not null) return approvalProblem;
+        return result.Outcome == CreditOutcome.Done ? Results.Ok(CreditAccountJson(result.Account!)) : CreditProblem(http, result.Outcome);
+    })
+    .RequirePermission(Permissions.CreditAccountManage);
 
 // ---------------- US-141: the customer's phone sign-in (CUS-001/002/002.1, TM-043) and the portal's first calls
 RouteGroupBuilder customerApi = app.MapGroup("/api/v1/c");
@@ -5642,6 +5796,9 @@ internal sealed record CountCreateInput(Guid? WarehouseId, string? Scope, Guid[]
 internal sealed record CountEntryInput(Guid? VariantId, string? Qty);
 internal sealed record CountEntriesInput(CountEntryInput?[]? Entries, string? ClientBatchId);
 internal sealed record VersionInput(int? ExpectedVersion);
+internal sealed record CreditIdentityInput(string? Type, string? FullName, string? NationalId, string? EconomicCode);
+internal sealed record CreditAccountCreateInput(Guid? TenantCustomerId, CreditIdentityInput? CreditIdentity, string? CreditLimit, int? PaymentTermDays, bool? BlockOnOverdue, Guid? ApprovalId);
+internal sealed record CreditAccountUpdateInput(int? ExpectedVersion, string? CreditLimit, int? PaymentTermDays, string? Status, bool? BlockOnOverdue, Guid? ApprovalId, string? Reason);
 internal sealed record IntegrationKeyInput(string? Name, string[]? Scopes, DateTimeOffset? ExpiresAt);
 
 /// <summary>INT-001: the scope a partner endpoint needs from the key.</summary>

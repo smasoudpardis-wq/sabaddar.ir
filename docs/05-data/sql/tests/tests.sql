@@ -593,8 +593,11 @@ SELECT t.expect_error('T39 overlapping fiscal periods', '23P01',
 
 ------------------------------------------------------------------ receivables
 \echo '== receivables'
-INSERT INTO ar.credit_account (tenant_id, id, tenant_customer_id, credit_identity_enc, credit_limit)
-  VALUES (:A, 'a0000000-0000-0000-0000-000000000401', gen_random_uuid(), '\x01', 10000000);
+-- the ledger needs an account, and an account needs a member of the store (RC038, tested with T311+)
+INSERT INTO cid.global_customer (id, public_code) VALUES ('c2000000-0000-0000-0000-0000000000c0', 'CU-23456780');
+INSERT INTO cid.tenant_customer_membership (tenant_id, id, global_customer_id, join_source) VALUES (:A, 'c2000000-0000-0000-0000-0000000000d0', 'c2000000-0000-0000-0000-0000000000c0', 'StoreQr');
+INSERT INTO ar.credit_account (tenant_id, id, tenant_customer_id, credit_identity_enc, identity_type, identity_hash, masked_name, created_by, credit_limit)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000401', 'c2000000-0000-0000-0000-0000000000d0', '\x01', 'Individual', decode(repeat('01', 32), 'hex'), 'ع***', gen_random_uuid(), 10000000);
 INSERT INTO ar.receivable_entry (tenant_id, id, account_id, entry_type, amount, sign, due_date, open_amount, source_type, source_id)
   VALUES (:A, 'a0000000-0000-0000-0000-000000000402', 'a0000000-0000-0000-0000-000000000401', 'Charge', 2000000, 1,
           '2026-12-22', 2000000, 'Sale', gen_random_uuid());
@@ -1149,6 +1152,38 @@ RESET ROLE;
 SET session_replication_role = replica;
 DELETE FROM sales.sale WHERE id = 'a0000000-0000-0000-0000-0000000000e1';
 SET session_replication_role = origin;
+SELECT set_config('app.tenant_id', '', false);
+
+-- US-121 credit accounts (CRD-001, BR-080, BR-081, AB-07)
+SET ROLE rc_app;
+SELECT set_config('app.tenant_id', :A, false);
+INSERT INTO ar.credit_account (tenant_id, id, tenant_customer_id, credit_identity_enc, identity_type, identity_hash, masked_name, created_by, credit_limit)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000411', 'c2000000-0000-0000-0000-0000000000d1', '\x0102', 'Individual', decode(repeat('0a', 32), 'hex'), 'م*** ر***', gen_random_uuid(), 5000000);
+SELECT t.ok('T311 a member gets a credit account', (SELECT count(*) FROM ar.credit_account WHERE id = 'a0000000-0000-0000-0000-000000000411') = 1);
+SELECT t.expect_error('T312 a customer who is not a member of this store gets none', 'RC038',
+  $$INSERT INTO ar.credit_account (tenant_id, id, tenant_customer_id, credit_identity_enc, identity_type, identity_hash, masked_name, created_by, credit_limit)
+    VALUES (core.current_tenant(), gen_random_uuid(), gen_random_uuid(), '\x01', 'Individual', decode(repeat('0b', 32), 'hex'), 'x', gen_random_uuid(), 1)$$);
+SELECT t.expect_error('T313 one account per customer', '23505',
+  $$INSERT INTO ar.credit_account (tenant_id, id, tenant_customer_id, credit_identity_enc, identity_type, identity_hash, masked_name, created_by, credit_limit)
+    VALUES (core.current_tenant(), gen_random_uuid(), 'c2000000-0000-0000-0000-0000000000d1', '\x01', 'Individual', decode(repeat('0c', 32), 'hex'), 'x', gen_random_uuid(), 1)$$);
+SELECT t.expect_error('T314 the identity of an account is fixed', 'RC001',
+  $$UPDATE ar.credit_account SET masked_name = 'other' WHERE id = 'a0000000-0000-0000-0000-000000000411'$$);
+UPDATE ar.credit_account SET credit_limit = 8000000, version = version + 1 WHERE id = 'a0000000-0000-0000-0000-000000000411';
+SELECT t.ok('T315 the limit may change', (SELECT credit_limit FROM ar.credit_account WHERE id = 'a0000000-0000-0000-0000-000000000411') = 8000000);
+UPDATE ar.credit_account SET outstanding = 100 WHERE id = 'a0000000-0000-0000-0000-000000000411';
+SELECT t.expect_error('T316 an account with a balance is not closed', 'RC038',
+  $$UPDATE ar.credit_account SET status = 'Closed' WHERE id = 'a0000000-0000-0000-0000-000000000411'$$);
+UPDATE ar.credit_account SET outstanding = 0 WHERE id = 'a0000000-0000-0000-0000-000000000411';
+INSERT INTO ar.credit_account_change (tenant_id, id, account_id, kind, old_value, new_value, changed_by)
+  VALUES (:A, gen_random_uuid(), 'a0000000-0000-0000-0000-000000000411', 'Limit', '5000000', '8000000', gen_random_uuid());
+SELECT t.expect_error('T317 the change history is append-only', 'RC001',
+  $$UPDATE ar.credit_account_change SET new_value = 'x'$$);
+UPDATE ar.credit_account SET status = 'Closed' WHERE id = 'a0000000-0000-0000-0000-000000000411';
+SELECT t.expect_error('T318 a closed account does not change', 'RC001',
+  $$UPDATE ar.credit_account SET credit_limit = 1 WHERE id = 'a0000000-0000-0000-0000-000000000411'$$);
+SELECT set_config('app.tenant_id', :B, false);
+SELECT t.ok('T319 another store sees no credit account (RLS)', (SELECT count(*) FROM ar.credit_account WHERE id = 'a0000000-0000-0000-0000-000000000411') = 0);
+RESET ROLE;
 SELECT set_config('app.tenant_id', '', false);
 
 \echo '== ALL CHECKS PASSED'

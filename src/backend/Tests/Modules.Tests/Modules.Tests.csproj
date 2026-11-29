@@ -10,6 +10,7 @@
     <ProjectReference Include="../../Modules/Payments/Payments.Application/Payments.Application.csproj" />
     <ProjectReference Include="../../Modules/Notifications/Notifications.Application/Notifications.Application.csproj" />
     <ProjectReference Include="../../Modules/CustomerIdentity/CustomerIdentity.Application/CustomerIdentity.Application.csproj" />
+    <ProjectReference Include="../../Modules/Receivables/Receivables.Application/Receivables.Application.csproj" />
     <ProjectReference Include="../../Modules/Merchandising/Merchandising.Application/Merchandising.Application.csproj" />
     <ProjectReference Include="../../Modules/Inventory/Inventory.Application/Inventory.Application.csproj" />
   </ItemGroup>

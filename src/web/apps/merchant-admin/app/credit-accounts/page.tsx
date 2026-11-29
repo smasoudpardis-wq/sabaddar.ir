@@ -1,0 +1,177 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { codeOf, csrf } from '@/lib/client';
+
+type Account = {
+  id: string; tenantCustomerId: string; maskedName: string; creditLimit: string; outstanding: string; available: string;
+  paymentTermDays: number; blockOnOverdue: boolean; status: string; oldestOverdueDueDate: string | null; version: number;
+};
+type Found = { result: string; tenantCustomerId?: string; maskedName?: string };
+
+const rial = (v: string) => Number(v).toLocaleString('fa-IR');
+const STATUS: Record<string, string> = { Active: 'فعال', Suspended: 'مسدود', Closed: 'بسته' };
+const ERRORS: Record<string, string> = {
+  validation: 'اطلاعات واردشده معتبر نیست؛ شماره‌ها و سقف را بررسی کنید.',
+  forbidden: 'ساخت و تغییر حساب اعتباری فقط با نقش حسابدار یا مالک است.',
+  'not-a-member': 'این مشتری هنوز عضو فروشگاه شما نیست.',
+  'credit-account-exists': 'این مشتری قبلاً حساب اعتباری دارد.',
+  'credit-identity-used': 'برای این کد ملی یا شناسه قبلاً حساب اعتباری باز شده است.',
+  'credit-account-has-balance': 'حسابی که مانده دارد بسته نمی‌شود.',
+  'credit-account-closed': 'حساب بسته‌شده تغییر نمی‌کند.',
+  'version-conflict': 'این حساب هم‌زمان تغییر کرده است؛ دوباره بارگذاری کنید.',
+  'credit-not-configured': 'نسیه هنوز برای این محیط راه‌اندازی نشده است.',
+  'approval-not-yet': 'هنوز مدیر دیگری این درخواست را تأیید نکرده است.',
+};
+
+/**
+ * US-121 / CRD-001 / BR-080 / BR-081: credit accounts. The accountant finds a member by the customer's public code, completes the identity
+ * the law asks for (it is stored encrypted and only a masked name is ever shown) and sets the limit and term. A limit raised past the
+ * store's threshold waits for another manager's approval and is then sent again, unchanged, with it.
+ */
+export default function CreditAccountsPage() {
+  const [items, setItems] = useState<Account[] | null>(null);
+  const [error, setError] = useState('');
+  const [code, setCode] = useState('');
+  const [found, setFound] = useState<Found | null>(null);
+  const [form, setForm] = useState({ type: 'Individual', fullName: '', nationalId: '', economicCode: '', limit: '', term: '30' });
+  const [pending, setPending] = useState<{ approvalId: string; key: string; body: string; value: string } | null>(null);
+  const [edit, setEdit] = useState<Record<string, { limit: string; term: string }>>({});
+  const [raise, setRaise] = useState<{ id: string; approvalId: string; body: Record<string, unknown>; value: string } | null>(null);
+
+  async function load() {
+    const r = await fetch('/bff/credit-accounts?limit=200', { cache: 'no-store' });
+    if (!r.ok) { setError(await codeOf(r)); setItems([]); return; }
+    setItems((await r.json()).items);
+  }
+  useEffect(() => { void load(); }, []);
+
+  async function find(e: React.FormEvent) {
+    e.preventDefault();
+    setError(''); setFound(null);
+    const r = await fetch('/bff/customers/identify', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf() }, body: JSON.stringify({ publicCode: code.trim() }),
+    });
+    if (!r.ok) return setError(await codeOf(r));
+    setFound(await r.json());
+  }
+
+  async function send(body: string, key: string, approvalId?: string) {
+    setError('');
+    const headers: Record<string, string> = { 'content-type': 'application/json', 'x-csrf-token': csrf(), 'idempotency-key': key };
+    if (approvalId) headers['x-approval-id'] = approvalId;
+    const r = await fetch('/bff/credit-accounts', { method: 'POST', headers, body });
+    if (r.status === 201) {
+      setPending(null); setFound(null); setCode('');
+      setForm({ type: 'Individual', fullName: '', nationalId: '', economicCode: '', limit: '', term: '30' });
+      void load();
+      return;
+    }
+    const p = await r.clone().json().catch(() => null) as { code?: string; approvalRequestId?: string; context?: { value?: string } } | null;
+    if (p?.code === 'approval-required' && p.approvalRequestId) {
+      setPending({ approvalId: p.approvalRequestId, key, body, value: p.context?.value ?? '' });
+      if (approvalId) setError('approval-not-yet');
+      return;
+    }
+    setError(await codeOf(r));
+  }
+
+  function create(e: React.FormEvent) {
+    e.preventDefault();
+    if (!found?.tenantCustomerId) return;
+    const legal = form.type === 'Legal';
+    const body = JSON.stringify({
+      tenantCustomerId: found.tenantCustomerId, creditLimit: form.limit.replace(/\D/g, ''), paymentTermDays: Number(form.term),
+      creditIdentity: { type: form.type, fullName: form.fullName, nationalId: form.nationalId, ...(legal ? { economicCode: form.economicCode } : {}) },
+    });
+    void send(body, crypto.randomUUID().replace(/-/g, ''));
+  }
+
+  async function change(a: Account, patch: Record<string, unknown>, approvalId?: string) {
+    setError('');
+    const body = { expectedVersion: a.version, ...patch };
+    const headers: Record<string, string> = { 'content-type': 'application/json', 'x-csrf-token': csrf() };
+    if (approvalId) headers['x-approval-id'] = approvalId;
+    const r = await fetch(`/bff/credit-accounts/${a.id}`, { method: 'PATCH', headers, body: JSON.stringify(body) });
+    if (r.ok) { setRaise(null); setEdit((d) => ({ ...d, [a.id]: { limit: '', term: '' } })); void load(); return; }
+    const p = await r.clone().json().catch(() => null) as { code?: string; approvalRequestId?: string; context?: { value?: string } } | null;
+    if (p?.code === 'approval-required' && p.approvalRequestId) {
+      setRaise({ id: a.id, approvalId: p.approvalRequestId, body, value: p.context?.value ?? '' });
+      if (approvalId) setError('approval-not-yet');
+      return;
+    }
+    setError(await codeOf(r));
+  }
+
+  if (!items) return <p>در حال بارگذاری…</p>;
+  return (
+    <section>
+      <h1>حساب‌های اعتباری (نسیه)</h1>
+      <p>فروش نسیه فقط به مشتری عضو فروشگاه با حساب اعتباری فعال ممکن است. کد ملی یا شناسه‌ی ملی رمزنگاری ذخیره می‌شود و هرگز نمایش داده نمی‌شود؛ فقط حرف اول نام دیده می‌شود.</p>
+      {error && <p role="alert" data-testid="credit-error">{ERRORS[error] ?? error}</p>}
+
+      <h2>حساب جدید</h2>
+      <form onSubmit={find}>
+        <label>کد عمومی مشتری (CU-…) <input data-testid="credit-code" value={code} onChange={(e) => setCode(e.target.value)} dir="ltr" required /></label>{' '}
+        <button type="submit" style={{ minHeight: 44 }} data-testid="credit-find">پیدا کردن عضو</button>
+      </form>
+      {found?.result === 'not_member' && <p data-testid="credit-not-member">این مشتری عضو فروشگاه شما نیست؛ ابتدا باید عضو شود.</p>}
+      {found?.result === 'not_found' && <p role="alert" data-testid="credit-not-found">مشتری‌ای با این کد پیدا نشد.</p>}
+      {found?.tenantCustomerId && (
+        <form onSubmit={create} data-testid="credit-form">
+          <p>عضو پیدا شد: <strong data-testid="credit-found">{found.maskedName}</strong></p>
+          <label>نوع <select data-testid="credit-type" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
+            <option value="Individual">شخص حقیقی</option><option value="Legal">شخص حقوقی</option></select></label>{' '}
+          <label>{form.type === 'Legal' ? 'نام شرکت' : 'نام و نام خانوادگی'} <input data-testid="credit-name" value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} required /></label>{' '}
+          <label>{form.type === 'Legal' ? 'شناسه ملی (۱۱ رقم)' : 'کد ملی (۱۰ رقم)'} <input data-testid="credit-national" value={form.nationalId} onChange={(e) => setForm({ ...form, nationalId: e.target.value })} dir="ltr" inputMode="numeric" required /></label>{' '}
+          {form.type === 'Legal' && <label>کد اقتصادی <input data-testid="credit-economic" value={form.economicCode} onChange={(e) => setForm({ ...form, economicCode: e.target.value })} dir="ltr" inputMode="numeric" required /></label>}{' '}
+          <label>سقف اعتبار (ریال) <input data-testid="credit-limit" value={form.limit} onChange={(e) => setForm({ ...form, limit: e.target.value })} dir="ltr" inputMode="numeric" required /></label>{' '}
+          <label>مهلت پرداخت (روز) <input data-testid="credit-term" value={form.term} onChange={(e) => setForm({ ...form, term: e.target.value })} dir="ltr" inputMode="numeric" required /></label>{' '}
+          <button type="submit" style={{ minHeight: 44 }} data-testid="credit-create">ساخت حساب</button>
+        </form>
+      )}
+      {pending && (
+        <p role="status" data-testid="credit-pending">
+          سقف بالاتر از حد مجاز است (افزایش {rial(pending.value)} ریال) و تأیید مدیر دیگری لازم دارد (<a href="/approvals">تأییدها</a>).{' '}
+          <button type="button" style={{ minHeight: 44 }} data-testid="credit-retry" onClick={() => void send(pending.body, pending.key, pending.approvalId)}>تأیید شد؛ ارسال دوباره</button>
+        </p>
+      )}
+
+      <h2>حساب‌ها</h2>
+      {items.length === 0 ? <p data-testid="credit-empty">هنوز حسابی ساخته نشده است.</p> : (
+        <table data-testid="credit-accounts">
+          <thead><tr><th>مشتری</th><th>سقف</th><th>مانده</th><th>قابل استفاده</th><th>مهلت (روز)</th><th>وضعیت</th><th>تغییر</th></tr></thead>
+          <tbody>
+            {items.map((a) => (
+              <tr key={a.id} data-testid={`credit-${a.id}`}>
+                <td>{a.maskedName}</td><td>{rial(a.creditLimit)}</td><td>{rial(a.outstanding)}</td><td>{rial(a.available)}</td>
+                <td>{a.paymentTermDays.toLocaleString('fa-IR')}</td>
+                <td>{STATUS[a.status] ?? a.status}{a.oldestOverdueDueDate ? ` · سررسید گذشته از ${new Date(a.oldestOverdueDueDate).toLocaleDateString('fa-IR')}` : ''}</td>
+                <td>
+                  {a.status !== 'Closed' && (
+                    <>
+                      <input aria-label="سقف جدید" data-testid={`credit-newlimit-${a.id}`} dir="ltr" inputMode="numeric" value={edit[a.id]?.limit ?? ''}
+                        onChange={(e) => setEdit({ ...edit, [a.id]: { limit: e.target.value, term: edit[a.id]?.term ?? '' } })} />{' '}
+                      <button type="button" style={{ minHeight: 44 }} data-testid={`credit-setlimit-${a.id}`} disabled={!edit[a.id]?.limit}
+                        onClick={() => void change(a, { creditLimit: (edit[a.id]?.limit ?? '').replace(/\D/g, '') })}>تغییر سقف</button>{' '}
+                      {a.status === 'Active'
+                        ? <button type="button" style={{ minHeight: 44 }} data-testid={`credit-suspend-${a.id}`} onClick={() => void change(a, { status: 'Suspended', reason: 'مسدودسازی دستی' })}>مسدود کردن</button>
+                        : <button type="button" style={{ minHeight: 44 }} data-testid={`credit-activate-${a.id}`} onClick={() => void change(a, { status: 'Active' })}>رفع مسدودی</button>}{' '}
+                      <button type="button" style={{ minHeight: 44 }} data-testid={`credit-close-${a.id}`} onClick={() => void change(a, { status: 'Closed' })}>بستن حساب</button>
+                    </>
+                  )}
+                  {raise?.id === a.id && (
+                    <p role="status" data-testid="credit-raise-pending">
+                      افزایش {rial(raise.value)} ریال تأیید مدیر دیگری می‌خواهد (<a href="/approvals">تأییدها</a>).{' '}
+                      <button type="button" style={{ minHeight: 44 }} data-testid="credit-raise-retry"
+                        onClick={() => { const { expectedVersion: _v, ...rest } = raise.body; void change(a, rest, raise.approvalId); }}>تأیید شد؛ ارسال دوباره</button>
+                    </p>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}

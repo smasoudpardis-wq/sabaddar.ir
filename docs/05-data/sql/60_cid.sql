@@ -175,3 +175,15 @@ ALTER FUNCTION cid.pending_join_request_tenant(uuid, uuid) OWNER TO rc_tenant_di
 REVOKE CREATE ON SCHEMA cid FROM rc_tenant_directory;
 REVOKE ALL ON FUNCTION cid.pending_join_request_tenant(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION cid.pending_join_request_tenant(uuid, uuid) TO rc_app;
+
+-- US-121 / BR-080: a credit account belongs to a customer who is an active member of the SAME store (RC038).
+CREATE OR REPLACE FUNCTION ar.credit_account_member_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM cid.tenant_customer_membership m
+                  WHERE m.tenant_id = NEW.tenant_id AND m.id = NEW.tenant_customer_id AND m.status = 'Active') THEN
+    RAISE EXCEPTION 'a credit account needs an active membership in this store' USING ERRCODE = 'RC038';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER tr_ar_credit_account_member BEFORE INSERT ON ar.credit_account
+  FOR EACH ROW EXECUTE FUNCTION ar.credit_account_member_guard();
