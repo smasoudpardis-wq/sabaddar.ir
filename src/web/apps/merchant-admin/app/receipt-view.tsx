@@ -2,6 +2,8 @@
 // US-092 / SAL-012 / BR-086: one receipt as printed or opened from its link. React escapes every text (SEC-T-002); the
 // legal text and the locked fields come from the industry template version cited by the sale.
 
+import { QrImage } from './qr-image';
+
 export type ReceiptData = {
   storeName: string | null; branchName: string | null; invoiceNo: string; finalizedAt: string;
   lines: { name: string; qty: string; unit: string; unitPrice: string; discount: string; tax: string; lineTotal: string }[];
@@ -38,6 +40,7 @@ export function ReceiptView({ r, copy, receiptUrl, wide }: { r: ReceiptData; cop
       {receiptUrl && (
         <div data-testid="receipt-link" style={{ borderTop: '1px dashed #000', paddingTop: 4, textAlign: 'center' }}>
           <p style={{ margin: 2 }}>فاکتور دیجیتال:</p>
+          <QrImage text={receiptUrl} size={wide ? 160 : 120} label="QR فاکتور دیجیتال" testId="receipt-qr" />
           <p dir="ltr" style={{ margin: 2, wordBreak: 'break-all', fontSize: 9 }}>{receiptUrl}</p>
         </div>
       )}

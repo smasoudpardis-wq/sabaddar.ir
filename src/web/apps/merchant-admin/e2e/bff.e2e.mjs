@@ -580,6 +580,9 @@ try {
   check('PR01', 'the printed invoice carries its number, the industry legal text and a receipt link',
     (await printer.getByTestId('receipt').getAttribute('data-invoice')) === invoice && legal.includes('مالیات') && receiptUrl.includes('/r/')
     && (await printer.getByTestId('receipt-copy').count()) === 0, `${legal} ${receiptUrl}`);
+  await printer.getByTestId('receipt-qr').waitFor();
+  check('PR03', 'the printed invoice carries a QR picture of its receipt link (US-092)',
+    ((await printer.getByTestId('receipt-qr').getAttribute('src')) ?? '').startsWith('data:image/png;base64,'));
   await printer.reload();
   await printer.getByTestId('receipt-copy').waitFor();
   const stranger = await browser.newContext();
@@ -886,6 +889,25 @@ try {
   await page.goto(BFF);
   await page.getByTestId('logout').waitFor();
 
+  // SQ01–SQ02 US-142: the owner makes the branch's counter QR (a picture of a signed link) and revokes it; the link stops opening at once (CUS-005)
+  await page.goto(`${BFF}/store-qr`);
+  await page.getByTestId('create-invite').waitFor();
+  await page.getByTestId('create-invite').click();
+  await page.getByTestId('invite-qr').waitFor();
+  const inviteUrl = ((await page.getByTestId('invite-url').textContent()) ?? '').trim();
+  const inviteToken = inviteUrl.slice(inviteUrl.lastIndexOf('/join/') + 6);
+  const inviteShown = await page.request.get(`http://127.0.0.1:5080/api/v1/c/join/${inviteToken}`);
+  check('SQ01', 'the counter QR shows a picture of a signed link that names only the store and the branch',
+    ((await page.getByTestId('invite-qr').getAttribute('src')) ?? '').startsWith('data:image/png') && inviteShown.status() === 200 && Object.keys(await inviteShown.json()).sort().join() === 'branchName,expiresAt,storeName', inviteUrl);
+  page.once('dialog', (d) => void d.accept());
+  await page.getByTestId('revoke-invite').click();
+  await page.getByTestId('invite').waitFor({ state: 'detached' });
+  const gone = await page.request.get(`http://127.0.0.1:5080/api/v1/c/join/${inviteToken}`);
+  check('SQ02', 'a revoked counter QR is refused at once (400 invalid-invite)', gone.status() === 400, String(gone.status()));
+  await shot(page, 'store-qr');
+  await page.goto(BFF);
+  await page.getByTestId('logout').waitFor();
+
   // SM01–SM02 US-152: the store signs its SMS with its own name and signature; the preview follows, a link is refused (NOT-009, AT-147)
   await page.goto(`${BFF}/sms-templates`);
   await page.getByTestId('tpl-receipt').waitFor();
@@ -908,7 +930,7 @@ try {
   // direction, title, one h1, landmarks, names for controls, labels, headers, target size, announced messages); phone width
   const A11Y_PAGES = ['', 'products', 'branches', 'users', 'terminals', 'approvals', 'audit', 'support-access', 'sessions', 'discounts', 'weighted-barcodes',
     'adjustments', 'counts', 'transfers', 'low-stock', 'journals', 'accounting-reports', 'card-settlements', 'settlements', 'reports', 'receipts',
-    'receipt-template', 'exports', 'integrations', 'retention', 'sms-templates', 'pos'];
+    'receipt-template', 'exports', 'integrations', 'retention', 'sms-templates', 'store-qr', 'pos'];
   await page.setViewportSize({ width: 390, height: 800 });
   const violations = [];
   for (const path of A11Y_PAGES) {
@@ -920,6 +942,24 @@ try {
     if (overflow) violations.push(`/${path}: reflow the page scrolls sideways at 390 px (WCAG 1.4.10)`);
   }
   check('A11Y01', `all ${A11Y_PAGES.length} panel pages pass the accessibility rules at phone width`, violations.length === 0, violations.slice(0, 40).join(' | '));
+  // A11Y02 US-185: axe-core (WCAG 2.0/2.1/2.2 A and AA) over the same pages; no serious or critical finding (D10 gate F). A second context
+  // that ignores the page's CSP is used only to run the library; the session is copied into it.
+  const axeCtx = await browser.newContext({ bypassCSP: true, storageState: await ctx.storageState(), viewport: { width: 390, height: 800 } });
+  const axePage = await axeCtx.newPage();
+  const axeSource = (await import('node:fs')).readFileSync(`${process.env.APP_DIR}/node_modules/axe-core/axe.min.js`, 'utf8');
+  const axeFindings = [];
+  for (const path of A11Y_PAGES) {
+    await axePage.goto(`${BFF}/${path}`);
+    await axePage.locator('h1').first().waitFor({ timeout: 15000 }).catch(() => {});
+    await axePage.waitForTimeout(400);
+    await axePage.evaluate(axeSource);
+    const found = await axePage.evaluate(async () => (await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } }))
+      .violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${v.id}(${v.nodes.length}) ${v.nodes[0].target.join(' ')}`));
+    for (const f of found) axeFindings.push(`/${path}: ${f}`);
+  }
+  check('A11Y02', 'axe-core finds no serious or critical WCAG A/AA problem on any panel page', axeFindings.length === 0, axeFindings.slice(0, 30).join(' | '));
+  if (axeFindings.length) console.log('AXE findings (' + axeFindings.length + '):\n' + axeFindings.join('\n'));
+  await axeCtx.close();
   if (violations.length) console.log('A11Y violations (' + violations.length + '):\n' + violations.join('\n'));
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(BFF);

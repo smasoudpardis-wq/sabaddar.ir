@@ -136,6 +136,8 @@ for i in \$(seq 1 40); do curl -s --max-time 1 -o /dev/null http://127.0.0.1:300
 exec "$LOGS/start-bff.sh"
 SH
 chmod +x "$LOGS/start-bff.sh" "$LOGS/restart-bff.sh"
+# customer sign-in keys (US-141): throw-away values for this run only, never a real key
+CUSTOMER_DEV_KEY=$(head -c 32 /dev/urandom | base64)
 WORKER_PG=$(printf '%s' "$RC_TEST_PG" | sed 's/Username=rc_app_test;Password=rc_app_test/Username=rc_worker_test;Password=rc_worker_test/')
 # next-server can outlive its process group after a restart; free the ports too so the next run starts clean.
 free_ports() { for p in 3000 5080; do pid=$( (command -v fuser >/dev/null && fuser -n tcp "$p" 2>/dev/null) || true); [ -n "$pid" ] && kill $pid 2>/dev/null || true; done; }
@@ -151,6 +153,7 @@ trap cleanup EXIT
   || { echo "accounting setup failed"; tail -30 "$LOGS/setup-accounting.log"; exit 1; }
 ( cd "$BACKEND" && exec setsid env ASPNETCORE_URLS=http://127.0.0.1:5080 ASPNETCORE_ENVIRONMENT=Development \
   Auth__Merchant__Authority="$ISSUER" Auth__Merchant__RequireHttpsMetadata=false ConnectionStrings__Main="$RC_TEST_PG" \
+  Auth__Customer__Key="$CUSTOMER_DEV_KEY" CustomerIdentity__EncryptionKey="$CUSTOMER_DEV_KEY" CustomerIdentity__IndexKey="$CUSTOMER_DEV_KEY" \
   dotnet run --no-build --no-launch-profile --project Hosts/RetailCloud.Api >"$LOGS/api.log" 2>&1 ) & API_PID=$!
 ( cd "$BACKEND" && exec setsid env DOTNET_ENVIRONMENT=Development ConnectionStrings__Main="$WORKER_PG" \
   dotnet run --no-build --no-launch-profile --project Hosts/RetailCloud.Workers >"$LOGS/workers.log" 2>&1 ) & WORKERS_PID=$!
