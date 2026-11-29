@@ -67,7 +67,7 @@ export function prepare() {
     const sku = `PERF-${String(k).padStart(3, '0')}`;
     const r = http.post(`${BASE}/products`, json({
       name: 'کالای بار ' + sku, baseUnit: 'EA', taxRate: 1000, confirmation: { confirmed: true },
-      openingStock: { warehouseId, qty: '1000000', unitCost: '50000' },
+      openingStock: { warehouseId, qty: '900000', unitCost: '50000' },
       variants: [{ sku, unitPrice: String(100000 + k * 1000), barcodes: [{ code: sku, isInternal: true }] }],
     }), { headers: { ...owner, ...idem() } });
     if (r.status === 201 || r.status === 409) skus.push(sku);   // 409: left over from an earlier run
