@@ -59,7 +59,9 @@ export function prepare() {
   const tok = token();
   const owner = { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json', 'X-RC-Tenant': TENANT };
   const wh = http.get(`${BASE}/warehouses`, { headers: owner });
-  const warehouseId = wh.json('items')[0].id;
+  if (wh.status !== 200) fail(`warehouses: ${wh.status} ${wh.body}`);
+  const whBody = wh.json();
+  const warehouseId = (Array.isArray(whBody) ? whBody : whBody.items)[0].id;
   const skus = [];
   for (let k = 0; k < 40; k++) {
     const sku = `PERF-${String(k).padStart(3, '0')}`;
@@ -69,6 +71,7 @@ export function prepare() {
       variants: [{ sku, unitPrice: String(100000 + k * 1000), barcodes: [{ code: sku, isInternal: true }] }],
     }), { headers: { ...owner, ...idem() } });
     if (r.status === 201 || r.status === 409) skus.push(sku);   // 409: left over from an earlier run
+    else if (k === 0) console.error(`createProduct ${sku}: ${r.status} ${r.body}`);   // the first refusal says why (permission, scope, validation)
   }
   // the registers seed.sql made: ids are 0194f000-0000-7000-8000-<hex 4096+n>
   const registers = [];
