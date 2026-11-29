@@ -1,3 +1,4 @@
 
 # Redis/Valkey snapshots from local test runs
 dump.rdb
+__pycache__/
