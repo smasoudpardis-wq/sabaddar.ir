@@ -176,6 +176,7 @@ REVOKE CREATE ON SCHEMA cid FROM rc_tenant_directory;
 REVOKE ALL ON FUNCTION cid.pending_join_request_tenant(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION cid.pending_join_request_tenant(uuid, uuid) TO rc_app;
 
+SET ROLE rc_migrator;   -- owned by the migrator like every other function (the tenant-directory functions above are the only exception)
 -- US-121 / BR-080: a credit account belongs to a customer who is an active member of the SAME store (RC038).
 CREATE OR REPLACE FUNCTION ar.credit_account_member_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -187,3 +188,4 @@ BEGIN
 END $$;
 CREATE TRIGGER tr_ar_credit_account_member BEFORE INSERT ON ar.credit_account
   FOR EACH ROW EXECUTE FUNCTION ar.credit_account_member_guard();
+RESET ROLE;
