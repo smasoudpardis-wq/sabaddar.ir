@@ -38,7 +38,19 @@ else if (builder.Configuration["Notifications:Sms:BaseUrl"] is { Length: > 0 } s
     // US-152: the provider's service line (X-03 supplies the contract); the key comes from the environment, never from the repository
     var sms = new RetailCloud.Notifications.Infrastructure.SmsProviderOptions(smsUrl, builder.Configuration["Notifications:Sms:ApiKey"] ?? "",
         builder.Configuration["Notifications:Sms:SenderLine"] ?? "");
-    builder.Services.AddSingleton<RetailCloud.Notifications.Application.IRecipientAddressResolver, RetailCloud.Notifications.Infrastructure.NoAddressResolver>();
+    // US-144: a recipient is a reference; the number is read from the verified contact only when sending (DI-064). Without the customer keys
+    // there is no way to read it, so every message ends Undeliverable honestly.
+    if (builder.Configuration["CustomerIdentity:EncryptionKey"] is { Length: >= 44 } encKey && builder.Configuration["CustomerIdentity:IndexKey"] is { Length: >= 44 } idxKey)
+    {
+        builder.Services.AddSingleton<RetailCloud.CustomerIdentity.Application.IContactProtector>(RetailCloud.CustomerIdentity.Infrastructure.AesContactProtector.FromBase64(encKey, idxKey));
+        builder.Services.AddSingleton<RetailCloud.CustomerIdentity.Application.ICustomerLinks, RetailCloud.CustomerIdentity.Infrastructure.PostgresCustomerLinks>();
+        builder.Services.AddSingleton<RetailCloud.Notifications.Application.IRecipientAddressResolver, RetailCloud.Workers.GlobalCustomerResolver>();
+    }
+    else
+    {
+        builder.Services.AddSingleton<RetailCloud.Notifications.Application.IRecipientAddressResolver, RetailCloud.Notifications.Infrastructure.NoAddressResolver>();
+    }
+
     builder.Services.AddSingleton<RetailCloud.Notifications.Application.INotificationChannel>(sp => new RetailCloud.Notifications.Infrastructure.HttpSmsChannel(
         new HttpClient { Timeout = TimeSpan.FromSeconds(10) }, sms, sp.GetRequiredService<RetailCloud.Notifications.Application.IRecipientAddressResolver>()));
 }

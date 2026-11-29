@@ -1240,8 +1240,11 @@ op("post", "/sales/{saleId}/print", "printReceipt", "Sales", "چاپ فاکتو�
 op("delete", "/sales/{saleId}/receipt-links", "revokeReceiptLinks", "Sales", "ابطال همه لینک‌های فاکتور", perm="pos.sell",
    scope="Register", resp="RevokedCount", reqs=["CUS-009"], audited=True)
 op("post", "/sales/{saleId}/receipt-deliveries", "deliverReceipt", "Sales", "ارسال یا ارسال مجدد فاکتور دیجیتال",
-   perm="pos.sell", scope="Branch", idem=True, body="DeliveryRequest", resp="Notification", resp_code="202",
-   reqs=["NOT-002", "NOT-008", "CUS-011"], rate="receipt-delivery")
+   perm="pos.sell", scope="Branch", body="DeliveryRequest", resp="Notification", resp_code="202",
+   reqs=["NOT-002", "NOT-008", "CUS-011"], rate="receipt-delivery",
+   desc="A member linked to the sale (who allows operational SMS, 422 consent-missing otherwise), or a guest: guestPhone with the challenge and code of "
+        "startCustomerOtp(GuestReceipt) said back now (a wrong code is counted though the call fails). The text holds the store, the amount and a fresh "
+        "receipt link, never the items. One invoice message per sale: asking again returns its status. Bale: 422 not-yet-supported.")
 op("get", "/sales/{saleId}/notifications", "listSaleNotifications", "Sales", "وضعیت ارسال فاکتور", perm="pos.sell",
    scope="Branch", resp="Notification", list_of=True, reqs=["NOT-006"])
 

@@ -1563,7 +1563,7 @@
    "otpChallengeId",
    "otpCode"
   ],
-  "idempotent": true
+  "idempotent": false
  },
  {
   "operationId": "listSaleNotifications",

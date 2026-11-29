@@ -36,8 +36,14 @@ public interface INotificationChannel
     Task<ChannelResult> SendAsync(OutgoingMessage message, CancellationToken cancellationToken);
 }
 
+/// <summary>NOT-006: what a store sees of a delivery: the status of each message of a source, never the recipient's address or the text.</summary>
+public sealed record NotificationStatusView(Guid Id, string Purpose, string Channel, string Status, int Attempts, string? LastError, DateTimeOffset UpdatedAt);
+
 public interface INotifications
 {
+    /// <summary>The messages queued for one source (e.g. a sale), oldest first.</summary>
+    Task<IReadOnlyList<NotificationStatusView>> ListBySourceAsync(IUnitOfWorkScope scope, string sourceType, Guid sourceId, CancellationToken cancellationToken);
+
     /// <summary>Queues in the caller's unit of work; a second request for the same (source, purpose, channel) returns the first.</summary>
     Task<Guid> EnqueueAsync(IUnitOfWorkScope scope, NotificationRequest request, CancellationToken cancellationToken);
 

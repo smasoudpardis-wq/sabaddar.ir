@@ -212,7 +212,7 @@ public sealed class CustomerLinkTests(ApiFactory factory) : IClassFixture<ApiFac
         Assert.Equal(before, factory.Otps.Latest.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await cashier.PostAsJsonAsync("/api/v1/customer-memberships/link",
             new { challengeId = (await Body(ghost)).GetProperty("challengeId").GetGuid(), code = "123456", consents })).StatusCode);
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await cashier.PostAsJsonAsync("/api/v1/customers/otp-challenges", new { purpose = "GuestReceipt", phone = "09120000000" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await cashier.PostAsJsonAsync("/api/v1/customers/otp-challenges", new { purpose = "GuestReceipt", phone = "02112345678" })).StatusCode);   // a guest code goes only to a mobile (US-144)
         Assert.Equal(HttpStatusCode.BadRequest, (await cashier.PostAsJsonAsync("/api/v1/customers/otp-challenges", new { purpose = "LinkMembership", publicCode = "x" })).StatusCode);
     }
 }

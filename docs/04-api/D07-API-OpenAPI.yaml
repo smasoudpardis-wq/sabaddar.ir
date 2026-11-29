@@ -5327,6 +5327,10 @@ paths:
       tags:
       - Sales
       summary: ارسال یا ارسال مجدد فاکتور دیجیتال
+      description: 'A member linked to the sale (who allows operational SMS, 422 consent-missing otherwise), or a guest: guestPhone
+        with the challenge and code of startCustomerOtp(GuestReceipt) said back now (a wrong code is counted though the call
+        fails). The text holds the store, the amount and a fresh receipt link, never the items. One invoice message per sale:
+        asking again returns its status. Bale: 422 not-yet-supported.'
       security: *id001
       parameters:
       - name: saleId
@@ -5335,7 +5339,6 @@ paths:
         schema:
           type: string
           format: uuid
-      - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -5357,8 +5360,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
         '429':
@@ -5371,7 +5372,7 @@ paths:
                 $ref: '#/components/schemas/Problem'
       x-permission: pos.sell
       x-scope: Branch
-      x-idempotent: true
+      x-idempotent: false
       x-requirements:
       - NOT-002
       - NOT-008

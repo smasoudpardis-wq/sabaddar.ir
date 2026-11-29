@@ -12,6 +12,22 @@ namespace RetailCloud.Notifications.Infrastructure;
 
 public sealed class PostgresNotifications : INotifications
 {
+    public async Task<IReadOnlyList<NotificationStatusView>> ListBySourceAsync(IUnitOfWorkScope scope, string sourceType, Guid sourceId, CancellationToken cancellationToken)
+    {
+        await using NpgsqlCommand cmd = ((PostgresUnitOfWorkScope)scope).Command(
+            "SELECT id, purpose, channel, status, attempts, last_error, updated_at FROM notif.notification WHERE source_type = $1 AND source_id = $2 ORDER BY created_at, id");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = sourceType });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = sourceId });
+        var list = new List<NotificationStatusView>();
+        await using NpgsqlDataReader r = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await r.ReadAsync(cancellationToken))
+        {
+            list.Add(new NotificationStatusView(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt32(4), r.IsDBNull(5) ? null : r.GetString(5), r.GetFieldValue<DateTimeOffset>(6)));
+        }
+
+        return list;
+    }
+
     public async Task<Guid> EnqueueAsync(IUnitOfWorkScope scope, NotificationRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);

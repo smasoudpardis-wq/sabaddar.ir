@@ -74,6 +74,7 @@ builder.Services.AddSingleton<IRetention, RetailCloud.Platform.Infrastructure.Po
     }
 }
 
+builder.Services.AddSingleton<INotifications, RetailCloud.Notifications.Infrastructure.PostgresNotifications>();
 builder.Services.AddSingleton<ITemplateOverrides, RetailCloud.Notifications.Infrastructure.PostgresTemplateOverrides>();
 builder.Services.AddSingleton<IReceiptTemplateOverrides, PostgresReceiptTemplateOverrides>();
 builder.Services.AddSingleton<IStockLedger, RetailCloud.Inventory.Infrastructure.PostgresStockLedger>();
@@ -735,10 +736,12 @@ async Task<IResult> StartOtpFor(string phone, IUnitOfWork uow, HttpContext http,
 }
 
 async Task<(int? Remaining, OtpChallengeState? State)> CheckOtpAsync(IUnitOfWorkScope s, IContactProtector protector, IOtpChallenges challenges, Guid challengeId, string code,
-    CancellationToken c)
+    CancellationToken c, byte[]? expectedPhoneHash = null)
 {
     OtpChallengeState? state = await challenges.LockAsync(s, challengeId, c);
     if (state is null || state.Status != "Pending" || state.ExpiresAt <= DateTimeOffset.UtcNow) return (0, null);
+    // a code sent to one number never proves another: a try for the wrong number is a wrong try and the challenge stays unspent
+    if (expectedPhoneHash is not null && !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(state.PhoneHash, expectedPhoneHash)) return (await challenges.FailAttemptAsync(s, state.Id, c), null);
     bool match = System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(state.CodeHash, protector.Hash("otp", code + ":" + Convert.ToHexString(state.PhoneHash)));
     if (!match) return (await challenges.FailAttemptAsync(s, state.Id, c), null);
     await challenges.VerifiedAsync(s, state.Id, c);
@@ -1059,11 +1062,17 @@ v1.MapPost("/customers/otp-challenges", async (CustomerOtpInput body, RequestCon
     {
         var sp = http.RequestServices;
         if (sp.GetService<IContactProtector>() is null || sp.GetService<ICustomerLinks>() is not { } links) return CustomerAuthOff(http);
+        if (body.Purpose == "GuestReceipt")
+        {
+            // CUS-011: the guest's own number, the code goes to it now and proves it is theirs; nothing is stored about them until it is said back
+            return PhoneNumber.TryNormalize(body.Phone, out string guestPhone)
+                ? await StartOtpFor(guestPhone, uow, http, ct)
+                : Problems.Validation(http, new Dictionary<string, string[]> { ["phone"] = ["an Iranian mobile number (09xx xxx xxxx)"] });
+        }
+
         if (body.Purpose != "LinkMembership")
         {
-            return body.Purpose == "GuestReceipt"
-                ? Problems.Create(http, StatusCodes.Status422UnprocessableEntity, "not-yet-supported", "A guest receipt code arrives with the receipt link story (US-144)")
-                : Problems.Validation(http, new Dictionary<string, string[]> { ["purpose"] = ["LinkMembership or GuestReceipt"] });
+            return Problems.Validation(http, new Dictionary<string, string[]> { ["purpose"] = ["LinkMembership or GuestReceipt"] });
         }
 
         if (!PublicCode.IsValid(body.PublicCode))
@@ -4397,6 +4406,98 @@ v1.MapPost("/pos/sales/{saleId:guid}/customer", async (Guid saleId, AttachCustom
     })
     .RequirePermission(Permissions.CustomersLookup).RequireRateLimiting(RateLimits.CustomerLookup);
 
+// ---------------- US-144: the digital invoice reaches a member or, for a guest, only a number the guest proves right now (CUS-011, NOT-002/008, AT-131)
+v1.MapPost("/sales/{saleId:guid}/receipt-deliveries", async (Guid saleId, DeliveryInput body, RequestContext ctx, IUnitOfWork uow, ISales sales, INotifications notifications,
+        HttpContext http, CancellationToken ct) =>
+    {
+        var sp = http.RequestServices;
+        if (sp.GetService<IContactProtector>() is not { } protector || sp.GetService<ICustomers>() is not { } customers || sp.GetService<IStoreMembers>() is not { } members) return CustomerAuthOff(http);
+        if (body.Channel == "Bale") return Problems.Create(http, StatusCodes.Status422UnprocessableEntity, "not-yet-supported", "Bale delivery arrives with the Bale story (US-154)");
+        if (body.Channel is not (null or "Auto" or "Sms")) return Problems.Validation(http, new Dictionary<string, string[]> { ["channel"] = ["Auto, Sms or Bale"] });
+        bool guest = body.GuestPhone is not null || body.OtpChallengeId is not null || body.OtpCode is not null;
+        string? phone = null;
+        if (guest)
+        {
+            if (!PhoneNumber.TryNormalize(body.GuestPhone, out string e164) || body.OtpChallengeId is null || body.OtpCode is not { Length: OtpPolicy.Digits } code || !code.All(char.IsAsciiDigit))
+            {
+                return Problems.Validation(http, new Dictionary<string, string[]> { ["guestPhone"] = ["guestPhone, otpChallengeId and a 6-digit otpCode together"] });
+            }
+
+            phone = e164;
+        }
+
+        SaleView? sale = await uow.ExecuteAsync(ctx, (s, c) => sales.GetAsync(s, saleId, c), ct);
+        if (sale is null || !AccessPolicy.Allows(ctx.ActiveMembership!.Assignments, Permissions.PosSell, new ScopeRef(ScopeType.Branch, sale.BranchId, sale.BranchId))) return Problems.NotFound(http);
+        if (sale.Status != "Finalized") return Problems.Create(http, StatusCodes.Status409Conflict, "sale-not-finalized", "Only an issued invoice is sent");
+
+        // one invoice message per sale and channel: asking again is the status of that message (and spends no code)
+        if ((await uow.ExecuteAsync(ctx, (s, c) => notifications.ListBySourceAsync(s, "sale", saleId, c), ct)).FirstOrDefault(n => n is { Purpose: "Receipt", Channel: "Sms" }) is { } already)
+        {
+            return Results.Accepted(null, NotificationJson(already));
+        }
+
+        // the proof is checked in a unit of work of its own, so a wrong code is counted even though the call fails; it must belong to THIS number
+        Guid? recipient = null;
+        if (guest)
+        {
+            IOtpChallenges challenges = sp.GetRequiredService<IOtpChallenges>();
+            (int? remaining, OtpChallengeState? state) = await uow.ExecuteWithoutTenantAsync(null, (s, c) => CheckOtpAsync(s, protector, challenges, body.OtpChallengeId!.Value, body.OtpCode!, c, protector.Hash("phone", phone!)), ct);
+            if (state is null)
+            {
+                return Problems.WithContext(http, StatusCodes.Status422UnprocessableEntity, "otp-invalid", "The code is wrong or expired", new { attemptsRemaining = remaining ?? 0 });
+            }
+
+            recipient = (await uow.ExecuteWithoutTenantAsync(null, (s, c) => customers.FindOrCreateAsync(s, phone!, DateTimeOffset.UtcNow, c), ct)).Id;   // a customer without any membership
+        }
+
+        return await uow.ExecuteAsync(ctx, async (s, c) =>
+        {
+            if (!guest)
+            {
+                // a member: the sale's own customer, and only if they allow operational messages on SMS (DI-065)
+                if (sale.TenantCustomerId is not { } linked || await members.GetAsync(s, linked, c) is not { } member)
+                {
+                    return Problems.Create(http, StatusCodes.Status422UnprocessableEntity, "recipient-required", "Link a member to the sale or give the guest's phone with a code");
+                }
+
+                if (!member.Consents.Any(x => x is { Purpose: "Operational", Channel: "Sms", Granted: true }))
+                {
+                    return Problems.Create(http, StatusCodes.Status422UnprocessableEntity, "consent-missing", "The customer has not allowed invoices by SMS");
+                }
+
+                recipient = member.GlobalCustomerId;
+            }
+
+            IReadOnlyList<NotificationStatusView> existing = await notifications.ListBySourceAsync(s, "sale", saleId, c);
+            if (existing.FirstOrDefault(n => n is { Purpose: "Receipt", Channel: "Sms" }) is { } already)
+            {
+                return Results.Accepted(null, NotificationJson(already));   // one invoice message per sale and channel (DI-010 style); the status is the answer
+            }
+
+            string token = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            await sales.CreateReceiptLinkAsync(s, saleId, System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(token)), ctx.User!.Value.Value, c);
+            TenantProfile? shop = await sp.GetRequiredService<ITenantProfileQuery>().GetAsync(ctx.ActiveTenant!.Value, c);
+            // NOT-002: the text names the store, the amount and the link; never the items
+            Guid id = await notifications.EnqueueAsync(s, new NotificationRequest("Receipt", "Sms", "gc:" + recipient!.Value.ToString("N"), "receipt", 1,
+                new Dictionary<string, string> { ["storeName"] = shop?.LegalName ?? "", ["amount"] = NotificationTemplates.Amount(sale.Total), ["link"] = $"{receiptBase}/r/{token}" },
+                "sale", saleId), c);
+            await Audit(http, s, ActorOf(ctx, http), new AuditEntry("sales.receipt.delivery-requested", "Sale", saleId.ToString(), Details: new { channel = "Sms", guest, notificationId = id }), c);
+            return Results.Accepted(null, NotificationJson((await notifications.ListBySourceAsync(s, "sale", saleId, c)).First(n => n.Id == id)));
+        }, ct);
+    })
+    .RequirePermission(Permissions.PosSell).RequireRateLimiting(RateLimits.ReceiptDelivery);
+
+v1.MapGet("/sales/{saleId:guid}/notifications", async (Guid saleId, RequestContext ctx, IUnitOfWork uow, ISales sales, INotifications notifications, HttpContext http, CancellationToken ct) =>
+    {
+        SaleView? sale = await uow.ExecuteAsync(ctx, (s, c) => sales.GetAsync(s, saleId, c), ct);
+        if (sale is null || !AccessPolicy.Allows(ctx.ActiveMembership!.Assignments, Permissions.PosSell, new ScopeRef(ScopeType.Branch, sale.BranchId, sale.BranchId))) return Problems.NotFound(http);
+        IReadOnlyList<NotificationStatusView> list = await uow.ExecuteAsync(ctx, (s, c) => notifications.ListBySourceAsync(s, "sale", saleId, c), ct);
+        return Results.Ok(new { items = list.Select(NotificationJson) });
+    })
+    .RequirePermission(Permissions.PosSell);
+
+static object NotificationJson(NotificationStatusView n) => new { id = n.Id, channel = n.Channel, status = n.Status, attempts = n.Attempts, lastError = n.LastError, updatedAt = n.UpdatedAt };
+
 // ---------------- US-083: hold a cart and resume it later, on another register of the branch too (SAL-011); cancel a cart
 // without payments in force (D02 §6.1). The database allows only the state table's transitions (RC031).
 v1.MapPost("/pos/sales/{saleId:guid}/hold", async (Guid saleId, HoldInput body, RequestContext ctx, IUnitOfWork uow, ISales sales, HttpContext http,
@@ -5557,6 +5658,7 @@ internal sealed record RetentionPolicyInput(string? Category, int? MinimumDays, 
 internal sealed record LegalHoldInput(string? Reason, DateTimeOffset? Until);
 internal sealed record BuyerTaxInput(string? Type, string? NationalId, string? EconomicCode);
 internal sealed record AttachCustomerInput(int? ExpectedVersion, string? QrToken, string? PublicCode, Guid? TenantCustomerId, BuyerTaxInput? BuyerTaxInfo);
+internal sealed record DeliveryInput(string? Channel, string? GuestPhone, Guid? OtpChallengeId, string? OtpCode);
 internal sealed record IdentifyInput(string? QrToken, string? PublicCode);
 internal sealed record CustomerOtpInput(string? Purpose, string? PublicCode, string? Phone);
 internal sealed record LinkMembershipInput(Guid? ChallengeId, string? Code, PortalConsentInput[]? Consents);
