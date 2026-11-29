@@ -965,6 +965,124 @@ v1.MapIdempotentPost<CollectionInput>("/receivables/collections", "receivables.r
     .RequirePermission(Permissions.ReceivablesCollect)
     .AllowWhenReadOnly();   // TEN-004: taking money a customer owes is never refused because the store is read-only
 
+// ---------------- US-124: what customers owe and how late (CRD-006), a customer's statement, and giving a debt up (CRD-010, SoD-02)
+v1.MapGet("/receivables/aging", async (string? cursor, int? limit, RequestContext ctx, IUnitOfWork uow, ICreditLedger ledger, ITenantProfileQuery profiles, HttpContext http,
+        CancellationToken ct) =>
+    {
+        int size = limit ?? 50;
+        Guid? after = null;
+        var errors = new Dictionary<string, string[]>();
+        if (size is < 1 or > 200) errors["limit"] = ["Must be 1-200"];
+        if (cursor is not null)
+        {
+            if (Guid.TryParse(cursor, out Guid c)) after = c;
+            else errors["cursor"] = ["Invalid cursor"];
+        }
+
+        if (errors.Count > 0) return Problems.Validation(http, errors);
+        TenantProfile profile = (await profiles.GetAsync(ctx.ActiveTenant!.Value, ct))!;
+        DateTimeOffset now = http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
+        DateOnly today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById(profile.TimeZone)).DateTime);
+        IReadOnlyList<AgingRow> rows = await uow.ExecuteAsync(ctx, (s, c) => ledger.AgingAsync(s, today, after, size + 1, c), ct);
+        bool more = rows.Count > size;
+        AgingRow[] page = [.. rows.Take(size)];
+        return Results.Ok(new
+        {
+            items = page.Select(r => new
+            {
+                creditAccountId = r.AccountId, r.MaskedName, bucket0to30 = Money(r.Bucket0To30), bucket31to60 = Money(r.Bucket31To60),
+                bucket61to90 = Money(r.Bucket61To90), bucketOver90 = Money(r.BucketOver90), total = Money(r.Total),
+            }),
+            page = new { nextCursor = more ? page[^1].AccountId.ToString() : null, hasMore = more },
+        });
+    })
+    .RequirePermission(Permissions.AccountingRead);
+
+v1.MapGet("/credit-accounts/{creditAccountId:guid}/statement", async (Guid creditAccountId, DateTimeOffset? from, DateTimeOffset? to, RequestContext ctx, IUnitOfWork uow,
+        ICreditLedger ledger, HttpContext http, CancellationToken ct) =>
+    {
+        DateTimeOffset end = to ?? http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
+        DateTimeOffset start = from ?? end.AddDays(-30);
+        var errors = new Dictionary<string, string[]>();
+        if (start > end) errors["from"] = ["not after to"];
+        else if (end - start > TimeSpan.FromDays(366)) errors["from"] = ["a range of up to a year"];
+        if (errors.Count > 0) return Problems.Validation(http, errors);
+        ScopeRef where = ctx.Terminal is { } device ? new ScopeRef(ScopeType.Branch, device.BranchId, device.BranchId) : ScopeRef.Tenant;
+        if (!AccessPolicy.Allows(ctx.ActiveMembership!.Assignments, Permissions.ReceivablesCollect, where)) return Forbidden(http);
+        IReadOnlyList<StatementLine>? lines = await uow.ExecuteAsync(ctx, (s, c) => ledger.StatementAsync(s, creditAccountId, start, end, c), ct);
+        return lines is null
+            ? Problems.NotFound(http)
+            : Results.Ok(new
+            {
+                items = lines.Select(l => new { date = l.At, l.Type, l.Reference, debit = Money(l.Debit), credit = Money(l.Credit), balance = Money(l.Balance), dueDate = l.DueDate }),
+            });
+    })
+    .RequirePermission(Permissions.ReceivablesCollect);
+
+// CRD-010: always with a manager's approval for exactly these invoices and the total open of them; the one who set the account up (or its limit)
+// cannot be that manager (SoD-02). Without a decided approval the request is made and answered with 403 approval-required.
+v1.MapIdempotentPost<WriteOffInput>("/receivables/write-offs", "receivables.write-off", async (body, scope, http, ct) =>
+    {
+        RequestContext ctx = http.RequestServices.GetRequiredService<RequestContext>();
+        var errors = new Dictionary<string, string[]>();
+        string? reason = body.Reason?.Trim();
+        if (reason is not { Length: >= 3 and <= 500 }) errors["reason"] = ["3-500 characters"];
+        Guid[] ids = [.. (body.ChargeIds ?? []).Distinct()];
+        if (ids.Length is < 1 or > 50 || ids.Length != (body.ChargeIds?.Length ?? 0)) errors["chargeIds"] = ["1-50 different invoices"];
+        if (errors.Count > 0) return CommandResult.Fail(Problems.Validation(http, errors));
+
+        ICreditLedger ledger = http.RequestServices.GetRequiredService<ICreditLedger>();
+        WriteOffTarget target = await ledger.WriteOffTargetAsync(scope, ids, ct);
+        switch (target.Outcome)
+        {
+            case WriteOffOutcome.NoCharges: return CommandResult.Fail(Problems.NotFound(http));
+            case WriteOffOutcome.MixedAccounts:
+                return CommandResult.Fail(Problems.Create(http, StatusCodes.Status422UnprocessableEntity, "mixed-accounts", "The invoices must all be of one customer"));
+            case WriteOffOutcome.NothingOwed:
+                return CommandResult.Fail(Problems.Create(http, StatusCodes.Status409Conflict, "nothing-owed", "These invoices are already settled"));
+        }
+
+        var ask = new ApprovalAsk(Permissions.ReceivablesWriteoff, "WriteOff", CreditRules.WriteOffBinding(target.ChargeIds!, target.Total), ScopeRef.Tenant, "always",
+            Money(target.Total), null, reason);
+        IApprovals approvals = http.RequestServices.GetRequiredService<IApprovals>();
+        if (body.ApprovalId is { } given && await approvals.GetAsync(scope, given, ct) is { Status: "Approved", DecidedBy: { } decider }
+            && (await ledger.SetupActorsAsync(scope, target.AccountId, ct)).Contains(decider))
+        {
+            return CommandResult.Fail(Problems.Create(http, StatusCodes.Status403Forbidden, "sod-violation", "The manager who set this account up cannot approve giving its debt up (SoD-02)"));
+        }
+
+        if (body.ApprovalId is not { } approved || !await approvals.ConsumeAsync(scope, approved, ask, ctx.User!.Value, ct))
+        {
+            Guid requested = body.ApprovalId is { } pending && await approvals.GetAsync(scope, pending, ct) is { Status: "Pending" } open
+                             && open.RequestedBy == ctx.User!.Value.Value && open.ResourceId == ask.ResourceId
+                ? pending
+                : await http.RequestServices.GetRequiredService<IUnitOfWork>().ExecuteAsync(ctx, (s, c) => approvals.RequestAsync(s, ask, ctx.User!.Value, c), ct);
+            return CommandResult.Fail(Problems.ApprovalRequired(http, requested, ask.Condition, ask.Value, null));
+        }
+
+        WriteOffResult done = await ledger.WriteOffAsync(scope, target, reason!, approved, ctx.User!.Value.Value, ct);
+        if (done.Outcome == WriteOffOutcome.Changed)
+        {
+            return CommandResult.Fail(Problems.Create(http, StatusCodes.Status409Conflict, "balance-changed", "What is owed on these invoices changed; ask for approval again"));
+        }
+
+        DateTimeOffset now = http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
+        AccountingResult<JournalView> entry = await http.RequestServices.GetRequiredService<IJournals>()
+            .PostAutomaticAsync(scope, WriteOffRule.For(done.Id, done.Amount, target.TenantCustomerId, now), ct);
+        if (entry.Outcome != AccountingOutcome.Done) return CommandResult.Fail(AutomaticEntryProblem(http, entry));
+        await ledger.AttachWriteOffJournalAsync(scope, done.Id, entry.Value!.Id, ct);
+        await http.RequestServices.GetRequiredService<IOutbox>().AddAsync(scope, "Receivables", "receivables.written-off", 1, done.Id, new
+        {
+            writeOffId = done.Id, creditAccountId = target.AccountId, tenantCustomerId = target.TenantCustomerId, amount = done.Amount, invoices = target.ChargeIds!.Count,
+        }, causationId: null, ct);
+        await Audit(http, scope, ActorOf(ctx, http), new AuditEntry("receivables.written-off", "WriteOff", done.Id.ToString(), reason, new
+        {
+            creditAccountId = target.AccountId, amount = done.Amount, invoices = target.ChargeIds!.Count, approvalId = approved,
+        }), ct);
+        return CommandResult.Created(new { id = done.Id, amount = Money(done.Amount), invoices = target.ChargeIds!.Count, journalEntryId = entry.Value.Id });
+    })
+    .RequirePermission(Permissions.ReceivablesWriteoff);
+
 // ---------------- US-141: the customer's phone sign-in (CUS-001/002/002.1, TM-043) and the portal's first calls
 RouteGroupBuilder customerApi = app.MapGroup("/api/v1/c");
 IResult CustomerAuthOff(HttpContext http) =>
@@ -5987,6 +6105,7 @@ internal sealed record CountCreateInput(Guid? WarehouseId, string? Scope, Guid[]
 internal sealed record CountEntryInput(Guid? VariantId, string? Qty);
 internal sealed record CountEntriesInput(CountEntryInput?[]? Entries, string? ClientBatchId);
 internal sealed record VersionInput(int? ExpectedVersion);
+internal sealed record WriteOffInput(Guid[]? ChargeIds, string? Reason, Guid? ApprovalId);
 internal sealed record CollectionAllocationInput(Guid? ChargeId, string? Amount);
 internal sealed record CollectionInput(Guid? CreditAccountId, string? Amount, string? Method, string? ReferenceNo, Guid? ShiftId, CollectionAllocationInput[]? Allocations);
 internal sealed record CreditIdentityInput(string? Type, string? FullName, string? NationalId, string? EconomicCode);

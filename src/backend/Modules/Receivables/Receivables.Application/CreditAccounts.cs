@@ -94,7 +94,46 @@ public interface ICreditLedger
 
     /// <summary>The entry that posted the collection, attached once.</summary>
     Task AttachJournalAsync(IUnitOfWorkScope scope, Guid collectionId, Guid journalEntryId, CancellationToken cancellationToken);
+
+    /// <summary>CRD-006: what each customer owes by how late it is (days past the due date; not yet due counts in the first band), accounts in id order.</summary>
+    Task<IReadOnlyList<AgingRow>> AgingAsync(IUnitOfWorkScope scope, DateOnly today, Guid? after, int limit, CancellationToken cancellationToken);
+
+    /// <summary>CRD-006: the account's movements in the range with the running balance from what was owed before it; null when there is no such account.</summary>
+    Task<IReadOnlyList<StatementLine>?> StatementAsync(IUnitOfWorkScope scope, Guid accountId, DateTimeOffset since, DateTimeOffset until, CancellationToken cancellationToken);
+
+    /// <summary>CRD-010: the invoices to be given up, all of one account and still open (no lock); what the manager approves is this total.</summary>
+    Task<WriteOffTarget> WriteOffTargetAsync(IUnitOfWorkScope scope, IReadOnlyList<Guid> chargeIds, CancellationToken cancellationToken);
+
+    /// <summary>SoD-02: who created the account or set its limit.</summary>
+    Task<IReadOnlyList<Guid>> SetupActorsAsync(IUnitOfWorkScope scope, Guid accountId, CancellationToken cancellationToken);
+
+    /// <summary>Locks the account and the invoices, checks the open total is still what was approved, and writes the write-off, its ledger entry and the projection.</summary>
+    Task<WriteOffResult> WriteOffAsync(IUnitOfWorkScope scope, WriteOffTarget target, string reason, Guid approvalId, Guid by, CancellationToken cancellationToken);
+
+    Task AttachWriteOffJournalAsync(IUnitOfWorkScope scope, Guid writeOffId, Guid journalEntryId, CancellationToken cancellationToken);
 }
+
+public sealed record AgingRow(Guid AccountId, string MaskedName, long Bucket0To30, long Bucket31To60, long Bucket61To90, long BucketOver90)
+{
+    public long Total => Bucket0To30 + Bucket31To60 + Bucket61To90 + BucketOver90;
+}
+
+/// <summary>One movement of the customer's ledger; <see cref="Balance"/> is what is owed after it.</summary>
+public sealed record StatementLine(DateTimeOffset At, string Type, string Reference, long Debit, long Credit, long Balance, DateOnly? DueDate);
+
+public enum WriteOffOutcome
+{
+    Done,
+    NoCharges,
+    MixedAccounts,
+    NothingOwed,
+    Changed,
+}
+
+/// <summary>The invoices chosen for a write-off and what is open of them now.</summary>
+public sealed record WriteOffTarget(WriteOffOutcome Outcome, Guid AccountId = default, Guid TenantCustomerId = default, IReadOnlyList<Guid>? ChargeIds = null, long Total = 0);
+
+public sealed record WriteOffResult(WriteOffOutcome Outcome, Guid Id = default, long Amount = 0);
 
 /// <summary>An invoice with something still owed, as the allocation sees it.</summary>
 public sealed record OpenCharge(Guid Id, Guid? SaleId, DateOnly DueDate, DateTimeOffset RecordedAt, long OpenAmount);
@@ -233,6 +272,13 @@ public static partial class CreditRules
         advance = amount - sum;
         return null;
     }
+
+    /// <summary>The approval fits exactly these invoices and the total open of them (D-61).</summary>
+    public static string WriteOffBinding(IEnumerable<Guid> chargeIds, long total) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"credit-writeoff|{string.Join(',', chargeIds.OrderBy(x => x).Select(x => x.ToString("N")))}|{total}")))[..32];
+
+    /// <summary>CRD-006: which aging band a days-late count falls in (not yet due is in the first).</summary>
+    public static int Band(int daysLate) => daysLate <= 30 ? 0 : daysLate <= 60 ? 1 : daysLate <= 90 ? 2 : 3;
 
     public static bool ValidTerm(int days) => days is >= 0 and <= 365;
 

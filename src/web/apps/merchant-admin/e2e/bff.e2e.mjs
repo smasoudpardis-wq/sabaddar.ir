@@ -945,6 +945,11 @@ try {
   const slipTwice = ((await page.getByTestId('credit-error').textContent()) ?? '');
   check('CA04', 'a card receipt with nothing owed becomes the customer\'s advance; the same slip twice is refused',
     received.includes('پیش‌دریافت') && slipTwice.includes('قبلاً ثبت'), `${received} | ${slipTwice}`);
+  // CA05 US-124: the statement of an account with no movement and the aging of a store with nothing overdue say so (CRD-006)
+  await page.getByTestId(`credit-statement-${creditRowId}`).click();
+  const stmtEmpty = ((await page.getByTestId('statement-empty').textContent()) ?? '');
+  const agingEmpty = ((await page.getByTestId('aging-empty').textContent()) ?? '');
+  check('CA05', 'an account without movements has an empty statement and the aging report lists nothing owed', stmtEmpty.includes('حرکتی') && agingEmpty.includes('مطالبه‌ای'), `${stmtEmpty} | ${agingEmpty}`);
   await shot(page, 'credit-accounts');
   await page.goto(BFF);
   await page.getByTestId('logout').waitFor();

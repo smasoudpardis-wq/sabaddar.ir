@@ -186,6 +186,18 @@ public static class CollectionRule
     }
 }
 
+/// <summary>D02 §5.8.1 «سوخت مطالبات» (CRD-010): bad-debt expense debited, the customer's trade receivables credited. Version 1 (OQ-05).</summary>
+public static class WriteOffRule
+{
+    public const int Version = 1;
+
+    public static PostingDraft For(Guid writeOffId, long amount, Guid customerId, DateTimeOffset at) =>
+        amount <= 0
+            ? throw new ArgumentOutOfRangeException(nameof(amount))
+            : new PostingDraft("WriteOff", writeOffId, "write-off", Version, at, "سوخت مطالبات",
+                [new RoleLine("BadDebtExpense", amount, 0), new RoleLine("TradeReceivables", 0, amount, "Customer", customerId)]);
+}
+
 /// <summary>D02 §5.8.1 «بهای تمام‌شده فروش»: COGS debited and Inventory credited with Σ qty × WAC of the moment (INV-006). Version 1.</summary>
 public static class SaleCostRule
 {

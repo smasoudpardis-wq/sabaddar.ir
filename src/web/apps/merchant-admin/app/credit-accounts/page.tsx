@@ -6,9 +6,12 @@ type Account = {
   id: string; tenantCustomerId: string; maskedName: string; creditLimit: string; outstanding: string; available: string;
   paymentTermDays: number; blockOnOverdue: boolean; status: string; oldestOverdueDueDate: string | null; version: number;
 };
+type AgingRow = { creditAccountId: string; maskedName: string; bucket0to30: string; bucket31to60: string; bucket61to90: string; bucketOver90: string; total: string };
+type Line = { date: string; type: string; reference: string; debit: string; credit: string; balance: string; dueDate: string | null };
 type Found = { result: string; tenantCustomerId?: string; maskedName?: string };
 
 const rial = (v: string) => Number(v).toLocaleString('fa-IR');
+const LINE: Record<string, string> = { Charge: 'فروش نسیه', Collection: 'دریافت', CreditNote: 'برگشت', WriteOff: 'سوخت مطالبات', Adjustment: 'اصلاح' };
 const STATUS: Record<string, string> = { Active: 'فعال', Suspended: 'مسدود', Closed: 'بسته' };
 const ERRORS: Record<string, string> = {
   validation: 'اطلاعات واردشده معتبر نیست؛ شماره‌ها و سقف را بررسی کنید.',
@@ -40,6 +43,8 @@ export default function CreditAccountsPage() {
   const [pending, setPending] = useState<{ approvalId: string; key: string; body: string; value: string } | null>(null);
   const [edit, setEdit] = useState<Record<string, { limit: string; term: string }>>({});
   const [pay, setPay] = useState<Record<string, { amount: string; method: string; reference: string }>>({});
+  const [aging, setAging] = useState<AgingRow[] | null>(null);
+  const [statement, setStatement] = useState<{ id: string; lines: Line[] } | null>(null);
   const [received, setReceived] = useState<{ id: string; advance: string; invoices: number } | null>(null);
   const [raise, setRaise] = useState<{ id: string; approvalId: string; body: Record<string, unknown>; value: string } | null>(null);
 
@@ -48,7 +53,18 @@ export default function CreditAccountsPage() {
     if (!r.ok) { setError(await codeOf(r)); setItems([]); return; }
     setItems((await r.json()).items);
   }
-  useEffect(() => { void load(); }, []);
+  async function loadAging() {
+    const r = await fetch('/bff/receivables/aging?limit=200', { cache: 'no-store' });
+    setAging(r.ok ? (await r.json()).items : null);   // accounting.read
+  }
+  useEffect(() => { void load(); void loadAging(); }, []);
+
+  async function openStatement(a: Account) {
+    setError('');
+    const r = await fetch(`/bff/credit-accounts/${a.id}/statement`, { cache: 'no-store' });
+    if (!r.ok) return setError(await codeOf(r));
+    setStatement({ id: a.id, lines: (await r.json()).items });
+  }
 
   async function find(e: React.FormEvent) {
     e.preventDefault();
@@ -118,7 +134,7 @@ export default function CreditAccountsPage() {
     const c = await r.json() as { id: string; advanceCreated: string; allocations: unknown[] };
     setReceived({ id: c.id, advance: c.advanceCreated, invoices: c.allocations.length });
     setPay((d) => ({ ...d, [a.id]: { amount: '', method: p.method, reference: '' } }));
-    void load();
+    void load(); void loadAging();
   }
 
   if (!items) return <p>در حال بارگذاری…</p>;
@@ -167,6 +183,7 @@ export default function CreditAccountsPage() {
                 <td>{a.paymentTermDays.toLocaleString('fa-IR')}</td>
                 <td>{STATUS[a.status] ?? a.status}{a.oldestOverdueDueDate ? ` · سررسید گذشته از ${new Date(a.oldestOverdueDueDate).toLocaleDateString('fa-IR')}` : ''}</td>
                 <td>
+                  <button type="button" style={{ minHeight: 44 }} data-testid={`credit-statement-${a.id}`} onClick={() => void openStatement(a)}>صورت‌حساب</button>{' '}
                   {a.status !== 'Closed' && (
                     <>
                       <input aria-label="مبلغ دریافتی" data-testid={`credit-payamount-${a.id}`} dir="ltr" inputMode="numeric" value={pay[a.id]?.amount ?? ''}
@@ -207,6 +224,42 @@ export default function CreditAccountsPage() {
             ))}
           </tbody>
         </table>
+      )}
+      {statement && (
+        <>
+          <h2>صورت‌حساب (۳۰ روز اخیر)</h2>
+          {statement.lines.length === 0 ? <p data-testid="statement-empty">حرکتی در این بازه نیست.</p> : (
+            <table data-testid="statement">
+              <thead><tr><th>تاریخ</th><th>شرح</th><th>مرجع</th><th>بدهکار</th><th>بستانکار</th><th>مانده</th><th>سررسید</th></tr></thead>
+              <tbody>
+                {statement.lines.map((l, i) => (
+                  <tr key={i}>
+                    <td>{new Date(l.date).toLocaleDateString('fa-IR')}</td><td>{LINE[l.type] ?? l.type}</td><td>{l.reference}</td>
+                    <td>{rial(l.debit)}</td><td>{rial(l.credit)}</td><td>{rial(l.balance)}</td><td>{l.dueDate ? new Date(l.dueDate).toLocaleDateString('fa-IR') : ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+      {aging && (
+        <>
+          <h2>سنی مطالبات</h2>
+          <p>بر اساس روزهای گذشته از سررسید؛ فاکتور هنوز سررسیدنشده در ستون اول است.</p>
+          {aging.length === 0 ? <p data-testid="aging-empty">مطالبه‌ای باز نیست.</p> : (
+            <table data-testid="aging">
+              <thead><tr><th>مشتری</th><th>۰ تا ۳۰</th><th>۳۱ تا ۶۰</th><th>۶۱ تا ۹۰</th><th>بیش از ۹۰</th><th>جمع</th></tr></thead>
+              <tbody>
+                {aging.map((r) => (
+                  <tr key={r.creditAccountId} data-testid={`aging-${r.creditAccountId}`}>
+                    <td>{r.maskedName}</td><td>{rial(r.bucket0to30)}</td><td>{rial(r.bucket31to60)}</td><td>{rial(r.bucket61to90)}</td><td>{rial(r.bucketOver90)}</td><td>{rial(r.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
       )}
     </section>
   );

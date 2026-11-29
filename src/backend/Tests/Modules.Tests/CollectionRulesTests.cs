@@ -81,4 +81,38 @@ public sealed class CollectionRulesTests
         Assert.Throws<ArgumentException>(() => CollectionRule.For(id, "Cash", 0, 0, customer, T0));
         Assert.Throws<ArgumentOutOfRangeException>(() => CollectionRule.For(id, "OnlineGateway", 1, 0, customer, T0));
     }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-5, 0)]
+    [InlineData(30, 0)]
+    [InlineData(31, 1)]
+    [InlineData(60, 1)]
+    [InlineData(61, 2)]
+    [InlineData(90, 2)]
+    [InlineData(91, 3)]
+    [InlineData(400, 3)]
+    public void CRD006_aging_bands_run_0_30_31_60_61_90_and_over_90_and_not_yet_due_is_current(int daysLate, int band) => Assert.Equal(band, CreditRules.Band(daysLate));
+
+    [Fact]
+    public void An_aging_row_totals_its_bands() => Assert.Equal(15, new AgingRow(Guid.NewGuid(), "م***", 1, 2, 4, 8).Total);
+
+    [Fact]
+    public void A_write_off_approval_binds_the_invoices_and_the_total_whatever_the_order()
+    {
+        Guid a = Guid.NewGuid(), b = Guid.NewGuid();
+        Assert.Equal(CreditRules.WriteOffBinding([a, b], 100), CreditRules.WriteOffBinding([b, a], 100));
+        Assert.NotEqual(CreditRules.WriteOffBinding([a, b], 100), CreditRules.WriteOffBinding([a, b], 101));
+        Assert.NotEqual(CreditRules.WriteOffBinding([a, b], 100), CreditRules.WriteOffBinding([a], 100));
+    }
+
+    [Fact]
+    public void The_write_off_entry_debits_bad_debt_and_credits_the_receivable_of_the_customer()
+    {
+        Guid customer = Guid.NewGuid(), id = Guid.NewGuid();
+        PostingDraft d = WriteOffRule.For(id, 900_000, customer, T0);
+        Assert.Equal([new RoleLine("BadDebtExpense", 900_000, 0), new RoleLine("TradeReceivables", 0, 900_000, "Customer", customer)], d.Lines);
+        Assert.Equal(("WriteOff", "write-off"), (d.SourceType, d.Purpose));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WriteOffRule.For(id, 0, customer, T0));
+    }
 }

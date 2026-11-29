@@ -1221,4 +1221,28 @@ SELECT t.ok('T327 another store sees no collection (RLS)', (SELECT count(*) FROM
 RESET ROLE;
 SELECT set_config('app.tenant_id', '', false);
 
+-- US-124 write-offs (CRD-010, SoD-02)
+SET ROLE rc_app;
+SELECT set_config('app.tenant_id', :A, false);
+INSERT INTO ar.receivable_entry (tenant_id, id, account_id, entry_type, amount, sign, due_date, open_amount, source_type, source_id)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000441', 'a0000000-0000-0000-0000-000000000411', 'Charge', 900000, 1, '2026-06-01', 900000, 'Sale', gen_random_uuid());
+INSERT INTO ar.write_off (tenant_id, id, account_id, amount, reason, approval_id, recorded_by)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000451', 'a0000000-0000-0000-0000-000000000411', 900000, 'مشتری ناپدید شد', gen_random_uuid(), gen_random_uuid());
+INSERT INTO ar.write_off_charge (tenant_id, write_off_id, charge_id, amount)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000451', 'a0000000-0000-0000-0000-000000000441', 900000);
+INSERT INTO ar.receivable_entry (tenant_id, id, account_id, entry_type, amount, sign, source_type, source_id)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000442', 'a0000000-0000-0000-0000-000000000411', 'WriteOff', 900000, -1, 'WriteOff', 'a0000000-0000-0000-0000-000000000451');
+SELECT t.ok('T328 a write-off takes what was open of the invoice', (SELECT open_amount FROM ar.receivable_entry WHERE id = 'a0000000-0000-0000-0000-000000000441') = 0);
+SELECT t.expect_error('T329 an invoice is not written off twice', 'RC039',
+  $$INSERT INTO ar.write_off_charge (tenant_id, write_off_id, charge_id, amount) VALUES (core.current_tenant(), 'a0000000-0000-0000-0000-000000000451', 'a0000000-0000-0000-0000-000000000441', 1)$$);
+SELECT t.expect_error('T330 a write-off needs a reason', '23514',
+  $$INSERT INTO ar.write_off (tenant_id, id, account_id, amount, reason, approval_id, recorded_by)
+    VALUES (core.current_tenant(), gen_random_uuid(), 'a0000000-0000-0000-0000-000000000411', 1, '  ', gen_random_uuid(), gen_random_uuid())$$);
+SELECT t.expect_error('T331 a write-off is a fact', 'RC001', $$UPDATE ar.write_off SET reason = 'other reason'$$);
+SELECT t.expect_error('T332 its invoice lines are append-only', 'RC001', $$UPDATE ar.write_off_charge SET amount = 1$$);
+SELECT set_config('app.tenant_id', :B, false);
+SELECT t.ok('T333 another store sees no write-off (RLS)', (SELECT count(*) FROM ar.write_off) = 0);
+RESET ROLE;
+SELECT set_config('app.tenant_id', '', false);
+
 \echo '== ALL CHECKS PASSED'

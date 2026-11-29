@@ -42,6 +42,7 @@ public static class Permissions
     public const string TerminalsManage = "terminals.manage";
     public const string AuditView = "audit.view";
     public const string DataExport = "data.export";
+    public const string ReceivablesWriteoff = "receivables.writeoff";
     public const string ReceivablesCollect = "receivables.collect";
     public const string SalesCreditSell = "sales.credit.sell";
     public const string CreditAccountManage = "credit.account.manage";

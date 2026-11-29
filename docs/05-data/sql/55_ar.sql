@@ -163,6 +163,48 @@ BEGIN
 END $$;
 CREATE TRIGGER tr_ar_allocation_ao BEFORE UPDATE OR DELETE ON ar.collection_allocation FOR EACH ROW EXECUTE FUNCTION ar.collection_allocation_append_only();
 
+-- US-124 / CRD-010: a debt given up (a manager approved it, SoD-02): what was still open of the chosen invoices goes to bad-debt expense.
+-- A fact like a collection: append-only, the journal entry attached once, and taking the amount off an invoice is done by the row itself.
+CREATE TABLE ar.write_off (
+  tenant_id        uuid NOT NULL,
+  id               uuid NOT NULL,
+  account_id       uuid NOT NULL,
+  amount           bigint NOT NULL CHECK (amount > 0),
+  reason           text   NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 3 AND 500),
+  approval_id      uuid   NOT NULL,
+  journal_entry_id uuid,
+  recorded_by      uuid   NOT NULL,
+  recorded_at      timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, account_id) REFERENCES ar.credit_account (tenant_id, id)
+);
+CALL core.enable_tenant_rls('ar.write_off');
+CREATE TRIGGER tr_ar_write_off_guard BEFORE UPDATE OR DELETE ON ar.write_off FOR EACH ROW EXECUTE FUNCTION ar.collection_guard();
+
+CREATE TABLE ar.write_off_charge (
+  tenant_id    uuid NOT NULL,
+  write_off_id uuid NOT NULL,
+  charge_id    uuid NOT NULL,
+  amount       bigint NOT NULL CHECK (amount > 0),
+  PRIMARY KEY (tenant_id, write_off_id, charge_id),
+  FOREIGN KEY (tenant_id, write_off_id) REFERENCES ar.write_off (tenant_id, id),
+  FOREIGN KEY (tenant_id, charge_id) REFERENCES ar.receivable_entry (tenant_id, id)
+);
+CALL core.enable_tenant_rls('ar.write_off_charge');
+CREATE OR REPLACE FUNCTION ar.write_off_charge_apply() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v_account uuid;
+BEGIN
+  SELECT account_id INTO v_account FROM ar.write_off WHERE tenant_id = NEW.tenant_id AND id = NEW.write_off_id;
+  UPDATE ar.receivable_entry SET open_amount = open_amount - NEW.amount
+   WHERE tenant_id = NEW.tenant_id AND id = NEW.charge_id AND entry_type = 'Charge' AND account_id = v_account AND open_amount >= NEW.amount;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'write-off of % from charge % exceeds what is open or is for another account', NEW.amount, NEW.charge_id USING ERRCODE = 'RC039';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER tr_ar_write_off_charge_apply BEFORE INSERT ON ar.write_off_charge FOR EACH ROW EXECUTE FUNCTION ar.write_off_charge_apply();
+CREATE TRIGGER tr_ar_write_off_charge_ao BEFORE UPDATE OR DELETE ON ar.write_off_charge FOR EACH ROW EXECUTE FUNCTION ar.collection_allocation_append_only();
+
 GRANT USAGE ON SCHEMA ar TO rc_app, rc_worker, rc_reporting;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA ar TO rc_app;
 GRANT SELECT ON ALL TABLES IN SCHEMA ar TO rc_worker, rc_reporting;

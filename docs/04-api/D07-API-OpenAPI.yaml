@@ -16459,6 +16459,21 @@ x-error-catalog:
   credit-account-suspended:
     status: 409
     meaning: CRD-008
+  sod-violation:
+    status: 403
+    meaning: 'Separation of duties: who set the account up cannot approve giving its debt up (SoD-02)'
+  mixed-accounts:
+    status: 422
+    meaning: The invoices of one write-off must all be of one customer
+  nothing-owed:
+    status: 409
+    meaning: These invoices are already settled
+  balance-changed:
+    status: 409
+    meaning: What is owed on these invoices changed since the approval; ask again
+  no-open-shift:
+    status: 409
+    meaning: The cashier has no open shift for the cash (BR-050)
   no-credit-account:
     status: 409
     meaning: The customer has no credit account (BR-080)
