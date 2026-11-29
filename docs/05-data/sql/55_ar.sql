@@ -15,6 +15,7 @@ CREATE TABLE ar.credit_account (
   block_on_overdue   boolean NOT NULL DEFAULT true,
   status             text NOT NULL DEFAULT 'Active' CHECK (status IN ('Active','Suspended','Closed')),
   outstanding        bigint NOT NULL DEFAULT 0,  -- projection of ar.receivable_entry (DI-050)
+  reactivated_on     date,                       -- a manager lifted a block on this day: invoices already past the auto-block limit then do not block again (CRD-008)
   advance            bigint NOT NULL DEFAULT 0 CHECK (advance >= 0),  -- paid ahead of any invoice (BR-084): the customer's credit, usable on a later sale
   version            bigint NOT NULL DEFAULT 0,
   PRIMARY KEY (tenant_id, id),
@@ -56,8 +57,8 @@ BEGIN
   IF NEW.status = 'Closed' AND OLD.status <> 'Closed' AND NEW.outstanding <> 0 THEN
     RAISE EXCEPTION 'a credit account with a balance is not closed' USING ERRCODE = 'RC038';
   END IF;
-  IF (to_jsonb(NEW) - ARRAY['credit_limit','payment_term_days','block_on_overdue','status','outstanding','advance','version'])
-     IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['credit_limit','payment_term_days','block_on_overdue','status','outstanding','advance','version']) THEN
+  IF (to_jsonb(NEW) - ARRAY['credit_limit','payment_term_days','block_on_overdue','status','outstanding','advance','reactivated_on','version'])
+     IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['credit_limit','payment_term_days','block_on_overdue','status','outstanding','advance','reactivated_on','version']) THEN
     RAISE EXCEPTION 'the identity and owner of a credit account are fixed' USING ERRCODE = 'RC001';
   END IF;
   RETURN NEW;
@@ -205,7 +206,21 @@ END $$;
 CREATE TRIGGER tr_ar_write_off_charge_apply BEFORE INSERT ON ar.write_off_charge FOR EACH ROW EXECUTE FUNCTION ar.write_off_charge_apply();
 CREATE TRIGGER tr_ar_write_off_charge_ao BEFORE UPDATE OR DELETE ON ar.write_off_charge FOR EACH ROW EXECUTE FUNCTION ar.collection_allocation_append_only();
 
+-- US-125 / CRD-007 / CRD-008: what the store chose for reminders and the automatic block. Empty = off (both are off until the store turns them on).
+CREATE TABLE ar.credit_policy (
+  tenant_id          uuid PRIMARY KEY,
+  auto_block_days    int CHECK (auto_block_days BETWEEN 1 AND 365),   -- suspend an account whose invoice is this many days past its due date
+  remind_before_days int CHECK (remind_before_days BETWEEN 1 AND 30), -- remind the customer when an invoice is this near its due date
+  remind_after_days  int CHECK (remind_after_days BETWEEN 1 AND 90), -- and again once it is this many days late
+  updated_by         uuid NOT NULL,
+  updated_at         timestamptz NOT NULL DEFAULT now()
+);
+CALL core.enable_tenant_rls('ar.credit_policy');
+
 GRANT USAGE ON SCHEMA ar TO rc_app, rc_worker, rc_reporting;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA ar TO rc_app;
 GRANT SELECT ON ALL TABLES IN SCHEMA ar TO rc_worker, rc_reporting;
+-- the nightly job suspends an account that is too late (CRD-008) and says so in its history; nothing else of an account is the worker's
+GRANT UPDATE (status, version) ON ar.credit_account TO rc_worker;
+GRANT INSERT ON ar.credit_account_change TO rc_worker;
 RESET ROLE;

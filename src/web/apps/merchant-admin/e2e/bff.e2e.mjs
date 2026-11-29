@@ -950,6 +950,24 @@ try {
   const stmtEmpty = ((await page.getByTestId('statement-empty').textContent()) ?? '');
   const agingEmpty = ((await page.getByTestId('aging-empty').textContent()) ?? '');
   check('CA05', 'an account without movements has an empty statement and the aging report lists nothing owed', stmtEmpty.includes('حرکتی') && agingEmpty.includes('مطالبه‌ای'), `${stmtEmpty} | ${agingEmpty}`);
+  // CP01 US-125: reminders and the automatic block are off until the store sets days; what is saved is shown again (CRD-007, CRD-008)
+  await page.goto(`${BFF}/credit-policy`);
+  await page.getByTestId('policy-save').waitFor();
+  const wasOff = (await page.getByTestId('policy-block').inputValue()) === '' && (await page.getByTestId('policy-before').inputValue()) === '';
+  await page.getByTestId('policy-block').fill('45');
+  await page.getByTestId('policy-before').fill('3');
+  await page.getByTestId('policy-save').click();
+  await page.getByTestId('policy-saved').waitFor();
+  await page.reload();
+  await page.getByTestId('policy-save').waitFor();
+  await page.getByTestId('policy-block').fill('0');
+  await page.getByTestId('policy-save').click();
+  const policyBad = ((await page.getByTestId('policy-error').textContent()) ?? '');
+  await page.getByTestId('policy-block').fill('45');
+  check('CP01', 'both are off at first; the days saved come back after a reload and 0 is refused', wasOff && (await page.getByTestId('policy-before').inputValue()) === '3' && policyBad.includes('بازه'), policyBad);
+  await shot(page, 'credit-policy');
+  await page.goto(`${BFF}/credit-accounts`);
+  await page.getByTestId('credit-code').waitFor();
   await shot(page, 'credit-accounts');
   await page.goto(BFF);
   await page.getByTestId('logout').waitFor();
@@ -976,7 +994,7 @@ try {
   // direction, title, one h1, landmarks, names for controls, labels, headers, target size, announced messages); phone width
   const A11Y_PAGES = ['', 'products', 'branches', 'users', 'terminals', 'approvals', 'audit', 'support-access', 'sessions', 'discounts', 'weighted-barcodes',
     'adjustments', 'counts', 'transfers', 'low-stock', 'journals', 'accounting-reports', 'card-settlements', 'settlements', 'reports', 'receipts',
-    'receipt-template', 'exports', 'integrations', 'retention', 'sms-templates', 'store-qr', 'pos'];
+    'receipt-template', 'exports', 'integrations', 'retention', 'sms-templates', 'store-qr', 'credit-accounts', 'credit-policy', 'pos'];
   await page.setViewportSize({ width: 390, height: 800 });
   const violations = [];
   for (const path of A11Y_PAGES) {

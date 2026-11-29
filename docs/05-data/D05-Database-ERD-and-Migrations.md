@@ -489,6 +489,8 @@ CALL core.enable_tenant_rls('sales.sale');   -- ENABLE + FORCE + policy tenant_i
 
 **پیاده‌سازی (US-124):** `ar.write_off` (مبلغ، دلیل ۳ تا ۵۰۰ حرف، شناسه‌ی تأیید، سند) و `ar.write_off_charge` (کدام فاکتور چه مبلغی) مثل دریافت‌ها فقط‌افزودنی‌اند (الصاق یک‌باره‌ی سند)؛ `ar.write_off_charge_apply` خودش `open_amount` فاکتور را کم می‌کند و بیش از باز بودن یا حساب دیگر `RC039` می‌دهد. Oracle O-15 حالا `open_amount = مبلغ − Σ تخصیص دریافت − Σ سوخت` را می‌سنجد.
 
+**پیاده‌سازی (US-125):** `ar.credit_policy` (یک ردیف برای هر فروشگاه: `auto_block_days`، `remind_before_days`، `remind_after_days`؛ تهی = خاموش) و ستون `ar.credit_account.reactivated_on` (روزی که مدیر مسدودی را برداشت). `rc_worker` فقط ستون‌های `status` و `version` حساب را می‌تواند عوض کند و در `credit_account_change` درج کند؛ یادآوری‌ها از `notif.notification` (کلید یکتای منبع `DueReminder:Before|After`) یک بار می‌روند.
+
 ---
 
 ## 10. نقشه حفاظت داده (Data Protection Map)

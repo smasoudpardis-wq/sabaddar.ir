@@ -135,6 +135,32 @@
   "idempotent": false
  },
  {
+  "operationId": "getCreditPolicy",
+  "method": "GET",
+  "path": "/settings/credit-policy",
+  "permission": "credit.account.manage",
+  "allowedWhenReadOnly": false,
+  "scope": "Tenant",
+  "pathParams": [],
+  "bodyProps": null,
+  "idempotent": false
+ },
+ {
+  "operationId": "updateCreditPolicy",
+  "method": "PUT",
+  "path": "/settings/credit-policy",
+  "permission": "credit.account.manage",
+  "allowedWhenReadOnly": false,
+  "scope": "Tenant",
+  "pathParams": [],
+  "bodyProps": [
+   "autoBlockDays",
+   "remindAfterDays",
+   "remindBeforeDays"
+  ],
+  "idempotent": false
+ },
+ {
   "operationId": "revokeStoreInvite",
   "method": "DELETE",
   "path": "/store-invites/{inviteId}",

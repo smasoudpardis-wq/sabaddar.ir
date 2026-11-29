@@ -7,7 +7,7 @@ namespace RetailCloud.Workers;
 /// Daily upkeep (D05 §6, D10 §5.13, INV-001): movement partitions three months ahead, then every consistency oracle.
 /// A finding is logged per tenant and counted (rc_oracle_findings_total) for the alert; it is never "fixed" silently.
 /// </summary>
-public sealed partial class NightlyService(StockMaintenance stock, OracleRunner oracles, FiscalYearRollover fiscal, RetailCloud.Platform.Infrastructure.RetentionJob retention, ILogger<NightlyService> logger)
+public sealed partial class NightlyService(StockMaintenance stock, OracleRunner oracles, FiscalYearRollover fiscal, RetailCloud.Platform.Infrastructure.RetentionJob retention, CreditJob credit, ILogger<NightlyService> logger)
     : BackgroundService
 {
     private static readonly TimeSpan Every = TimeSpan.FromHours(24);
@@ -30,6 +30,9 @@ public sealed partial class NightlyService(StockMaintenance stock, OracleRunner 
                 int expired = await retention.RunAsync(stoppingToken);
                 LogRetention(logger, expired);
 
+                CreditJob.Result upkeep = await credit.RunAsync(stoppingToken);
+                LogCredit(logger, upkeep.Reminders, upkeep.Blocked);
+
                 foreach (OracleFinding f in await oracles.RunAsync(stoppingToken))
                 {
                     LogFinding(logger, f.Oracle, f.TenantId, f.Detail);
@@ -47,6 +50,9 @@ public sealed partial class NightlyService(StockMaintenance stock, OracleRunner 
             await Task.Delay(Every, stoppingToken).ContinueWith(_ => { }, TaskScheduler.Default);
         }
     }
+
+    [LoggerMessage(EventId = 5207, Level = LogLevel.Information, Message = "credit upkeep: {Reminders} reminders queued, {Blocked} accounts suspended")]
+    private static partial void LogCredit(ILogger logger, int reminders, int blocked);
 
     [LoggerMessage(EventId = 5201, Level = LogLevel.Information, Message = "stock movement partitions created: {Created}")]
     private static partial void LogPartitions(ILogger logger, int created);

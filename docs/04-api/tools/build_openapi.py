@@ -487,6 +487,9 @@ schema("AgingRow", creditAccountId="uuid", maskedName="str", bucket0to30="money"
        bucket61to90="money", bucketOver90="money", total="money")
 schema("StatementLine", date="dt", type=("enum", ["Charge", "Collection", "CreditNote", "WriteOff", "Adjustment"]),
        reference="str", debit="money", credit="money", balance="money", dueDate="date?")
+schema("CreditPolicy", **{"autoBlockDays?": ("desc", "int", "1-365: suspend an account whose invoice is this many days past its due date; absent = off (CRD-008)"),
+       "remindBeforeDays?": ("desc", "int", "1-30: remind the customer when an invoice is this near its due date; absent = off (CRD-007)"),
+       "remindAfterDays?": ("desc", "int", "1-90: and again once it is this many days late; absent = off")})
 schema("WriteOffCreate", chargeIds=["uuid"], reason="str", approvalId="uuid")
 
 # Customers (merchant audience)
@@ -907,6 +910,13 @@ op("put", "/settings/notification-templates/{code}", "updateNotificationTemplate
    perm="tenant.settings.manage", scope="Tenant", body="SmsTemplateInput", resp="SmsTemplate", reqs=["NOT-009"], audited=True,
    desc="Only the name the store signs with (30 characters) and a closing signature (40); a single line, no links. The text itself is the "
         "platform's. Each change is the next version (409 version-conflict if two people save at once); the Workers use the newest.")
+op("get", "/settings/credit-policy", "getCreditPolicy", "Receivables", "تنظیم یادآوری سررسید و مسدودی خودکار", perm="credit.account.manage", scope="Tenant",
+   resp="CreditPolicy", reqs=["CRD-007", "CRD-008"])
+op("put", "/settings/credit-policy", "updateCreditPolicy", "Receivables", "تعیین روزهای یادآوری و مسدودی خودکار", perm="credit.account.manage", scope="Tenant",
+   body="CreditPolicy", resp="CreditPolicy", reqs=["CRD-007", "CRD-008"], audited=True,
+   desc="Both are off until set. The nightly job suspends an Active account with an open invoice autoBlockDays past due (unless a manager lifted the block "
+        "after that day, PATCH status Active) and queues one operational SMS per invoice and kind when it is within remindBeforeDays of its due date or "
+        "remindAfterDays late, only to a customer whose consent allows it.")
 op("delete", "/store-invites/{inviteId}", "revokeStoreInvite", "Customers", "ابطال QR پیشخوان", perm="tenant.settings.manage", scope="Tenant",
    no_content=True, reqs=["CUS-005"], audited=True)
 op("get", "/branches", "listBranches", "Tenant", "فهرست شعب مجاز کاربر", resp="Branch", list_of=True, reqs=["TEN-002"])

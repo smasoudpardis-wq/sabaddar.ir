@@ -1245,4 +1245,23 @@ SELECT t.ok('T333 another store sees no write-off (RLS)', (SELECT count(*) FROM 
 RESET ROLE;
 SELECT set_config('app.tenant_id', '', false);
 
+-- US-125 credit policy (CRD-007, CRD-008)
+SET ROLE rc_app;
+SELECT set_config('app.tenant_id', :A, false);
+INSERT INTO ar.credit_policy (tenant_id, auto_block_days, remind_before_days, remind_after_days, updated_by) VALUES (:A, 30, 3, 7, gen_random_uuid());
+SELECT t.ok('T334 a store keeps its credit policy', (SELECT auto_block_days FROM ar.credit_policy) = 30);
+SELECT t.expect_error('T335 one policy per store', '23505',
+  $$INSERT INTO ar.credit_policy (tenant_id, auto_block_days, updated_by) VALUES (core.current_tenant(), 10, gen_random_uuid())$$);
+SELECT t.expect_error('T336 the auto-block limit is 1 to 365 days', '23514', $$UPDATE ar.credit_policy SET auto_block_days = 0$$);
+SELECT t.expect_error('T337 reminders run at most a month ahead', '23514', $$UPDATE ar.credit_policy SET remind_before_days = 31$$);
+SELECT set_config('app.tenant_id', :B, false);
+SELECT t.ok('T338 another store sees no policy (RLS)', (SELECT count(*) FROM ar.credit_policy) = 0);
+RESET ROLE;
+SET ROLE rc_worker;
+SELECT set_config('app.tenant_id', :A, false);
+SELECT t.expect_error('T339 the nightly job may suspend an account but not change its limit', '42501', $$UPDATE ar.credit_account SET credit_limit = 1$$);
+SELECT t.expect_error('T340 nor lift a block by writing the policy', '42501', $$UPDATE ar.credit_policy SET auto_block_days = 5$$);
+RESET ROLE;
+SELECT set_config('app.tenant_id', '', false);
+
 \echo '== ALL CHECKS PASSED'

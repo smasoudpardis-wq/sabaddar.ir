@@ -317,4 +317,30 @@ public sealed class CreditAccountTests : IClassFixture<ApiFactory>, IAsyncLifeti
         Assert.Equal(HttpStatusCode.BadRequest, (await As("accountant").GetAsync("/api/v1/credit-accounts?status=Nope")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await As("accountant").GetAsync($"/api/v1/credit-accounts/{Guid.NewGuid()}")).StatusCode);
     }
+
+    [DbFact]
+    public async Task CRD007_CRD008_the_reminder_and_block_days_are_off_until_the_store_sets_them_and_lifting_a_block_is_remembered()
+    {
+        JsonElement off = await Body(await As("accountant").GetAsync("/api/v1/settings/credit-policy"));
+        Assert.Equal(JsonValueKind.Null, off.GetProperty("autoBlockDays").ValueKind);
+        Assert.Equal(HttpStatusCode.Forbidden, (await As("cashier").GetAsync("/api/v1/settings/credit-policy")).StatusCode);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await As("accountant").PutAsJsonAsync("/api/v1/settings/credit-policy", new { autoBlockDays = 0 })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await As("accountant").PutAsJsonAsync("/api/v1/settings/credit-policy", new { remindBeforeDays = 31 })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await As("accountant").PutAsJsonAsync("/api/v1/settings/credit-policy", new { remindAfterDays = 91 })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await As("cashier").PutAsJsonAsync("/api/v1/settings/credit-policy", new { autoBlockDays = 30 })).StatusCode);
+
+        HttpResponseMessage set = await As("accountant").PutAsJsonAsync("/api/v1/settings/credit-policy", new { autoBlockDays = 30, remindBeforeDays = 3 });
+        Assert.Equal(HttpStatusCode.OK, set.StatusCode);
+        JsonElement now = await Body(await As("accountant").GetAsync("/api/v1/settings/credit-policy"));
+        Assert.Equal((30, 3, JsonValueKind.Null), (now.GetProperty("autoBlockDays").GetInt32(), now.GetProperty("remindBeforeDays").GetInt32(), now.GetProperty("remindAfterDays").ValueKind));
+        Assert.Equal(1L, await Scalar<long>("SELECT count(*) FROM audit.audit_record WHERE action = 'credit.policy.changed'"));
+
+        // a manager who lifts a block is remembered, so the nightly job does not overrule them over the same old invoice
+        Guid id = (await Body(await Create("accountant", Person(await Member())))).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await Patch("accountant", id, new { expectedVersion = 0, status = "Suspended", reason = "تأخیر" })).StatusCode);
+        Assert.Equal(0L, await Scalar<long>("SELECT count(*) FROM ar.credit_account WHERE id = $1 AND reactivated_on IS NOT NULL", id));   // suspended is not lifted
+        Assert.Equal(HttpStatusCode.OK, (await Patch("accountant", id, new { expectedVersion = 1, status = "Active" })).StatusCode);
+        Assert.Equal(1L, await Scalar<long>("SELECT count(*) FROM ar.credit_account WHERE id = $1 AND reactivated_on IS NOT NULL", id));
+    }
 }

@@ -509,6 +509,89 @@ paths:
       x-requirements:
       - NOT-009
       x-audited: true
+  /settings/credit-policy:
+    get:
+      operationId: getCreditPolicy
+      tags:
+      - Receivables
+      summary: تنظیم یادآوری سررسید و مسدودی خودکار
+      security: *id001
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditPolicy'
+          headers:
+            ETag:
+              schema:
+                type: string
+              description: Weak ETag of version
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          description: Unexpected error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-permission: credit.account.manage
+      x-scope: Tenant
+      x-idempotent: false
+      x-requirements:
+      - CRD-007
+      - CRD-008
+    put:
+      operationId: updateCreditPolicy
+      tags:
+      - Receivables
+      summary: تعیین روزهای یادآوری و مسدودی خودکار
+      description: Both are off until set. The nightly job suspends an Active account with an open invoice autoBlockDays past
+        due (unless a manager lifted the block after that day, PATCH status Active) and queues one operational SMS per invoice
+        and kind when it is within remindBeforeDays of its due date or remindAfterDays late, only to a customer whose consent
+        allows it.
+      security: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreditPolicy'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          description: Unexpected error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-permission: credit.account.manage
+      x-scope: Tenant
+      x-idempotent: false
+      x-requirements:
+      - CRD-007
+      - CRD-008
+      x-audited: true
   /store-invites/{inviteId}:
     delete:
       operationId: revokeStoreInvite
@@ -10962,6 +11045,22 @@ components:
           type: string
       required:
       - expectedVersion
+    CreditPolicy:
+      type: object
+      additionalProperties: false
+      properties:
+        autoBlockDays:
+          type: integer
+          format: int32
+          description: '1-365: suspend an account whose invoice is this many days past its due date; absent = off (CRD-008)'
+        remindBeforeDays:
+          type: integer
+          format: int32
+          description: '1-30: remind the customer when an invoice is this near its due date; absent = off (CRD-007)'
+        remindAfterDays:
+          type: integer
+          format: int32
+          description: '1-90: and again once it is this many days late; absent = off'
     Csr:
       type: object
       additionalProperties: false

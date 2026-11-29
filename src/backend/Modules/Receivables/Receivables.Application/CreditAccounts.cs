@@ -54,6 +54,35 @@ public interface ICreditAccounts
     Task<CreditResult> ChangeAsync(IUnitOfWorkScope scope, Guid id, CreditChange change, Guid by, CancellationToken cancellationToken);
 }
 
+/// <summary>CRD-007 / CRD-008: what the store chose; null is off.</summary>
+public sealed record CreditPolicy(int? AutoBlockDays, int? RemindBeforeDays, int? RemindAfterDays)
+{
+    public static readonly CreditPolicy Off = new(null, null, null);
+}
+
+public interface ICreditPolicies
+{
+    Task<CreditPolicy> GetAsync(IUnitOfWorkScope scope, CancellationToken cancellationToken);
+
+    Task SetAsync(IUnitOfWorkScope scope, CreditPolicy policy, Guid by, CancellationToken cancellationToken);
+}
+
+/// <summary>An open invoice that is due soon (Before) or is late (After), for the reminder.</summary>
+public sealed record DueCharge(Guid ChargeId, Guid AccountId, Guid TenantCustomerId, long OpenAmount, DateOnly DueDate, string Kind);
+
+/// <summary>The nightly upkeep of credit accounts (US-125), in one store's transaction.</summary>
+public interface ICreditUpkeep
+{
+    /// <summary>Invoices to remind about under <paramref name="policy"/>: due within the reminder days, or late by the reminder days (up to a week more).</summary>
+    Task<IReadOnlyList<DueCharge>> DueForReminderAsync(IUnitOfWorkScope scope, DateOnly today, CreditPolicy policy, CancellationToken cancellationToken);
+
+    /// <summary>CRD-008: suspends the active accounts with an open invoice that is <paramref name="days"/> days past its due date, unless a manager lifted the block after that day.</summary>
+    Task<IReadOnlyList<Guid>> AutoBlockAsync(IUnitOfWorkScope scope, DateOnly today, int days, CancellationToken cancellationToken);
+
+    /// <summary>The date in the store's time zone.</summary>
+    Task<DateOnly> TodayAsync(IUnitOfWorkScope scope, CancellationToken cancellationToken);
+}
+
 public enum ChargeOutcome
 {
     Done,
@@ -279,6 +308,9 @@ public static partial class CreditRules
 
     /// <summary>CRD-006: which aging band a days-late count falls in (not yet due is in the first).</summary>
     public static int Band(int daysLate) => daysLate <= 30 ? 0 : daysLate <= 60 ? 1 : daysLate <= 90 ? 2 : 3;
+
+    public static bool ValidPolicy(CreditPolicy p) =>
+        p.AutoBlockDays is null or >= 1 and <= 365 && p.RemindBeforeDays is null or >= 1 and <= 30 && p.RemindAfterDays is null or >= 1 and <= 90;
 
     public static bool ValidTerm(int days) => days is >= 0 and <= 365;
 

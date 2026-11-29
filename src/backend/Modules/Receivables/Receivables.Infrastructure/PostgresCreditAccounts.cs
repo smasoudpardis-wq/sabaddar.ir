@@ -114,7 +114,9 @@ public sealed class PostgresCreditAccounts(IIdentityProtector protector) : ICred
         string status = change.Status ?? now.Status;
         bool block = change.BlockOnOverdue ?? now.BlockOnOverdue;
         await using (NpgsqlCommand upd = s.Command(
-                         "UPDATE ar.credit_account SET credit_limit = $2, payment_term_days = $3, status = $4, block_on_overdue = $5, version = version + 1 WHERE id = $1"))
+                         "UPDATE ar.credit_account SET credit_limit = $2, payment_term_days = $3, block_on_overdue = $5, " +
+                         "reactivated_on = CASE WHEN $4 = 'Active' AND status = 'Suspended' THEN (now() AT TIME ZONE coalesce((SELECT time_zone FROM platform.tenant WHERE id = core.current_tenant()), 'Asia/Tehran'))::date ELSE reactivated_on END, " +
+                         "status = $4, version = version + 1 WHERE id = $1"))
         {
             upd.Parameters.Add(new NpgsqlParameter { Value = id });
             upd.Parameters.Add(new NpgsqlParameter { Value = limit });

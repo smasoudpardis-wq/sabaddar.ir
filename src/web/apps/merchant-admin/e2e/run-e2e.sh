@@ -148,6 +148,11 @@ SEED_CUSTOMER=$(CUSTOMER_DEV_KEY="$CUSTOMER_DEV_KEY" node -e '
   console.log(sealed.toString("hex") + " " + hash.toString("hex"))')
 psql -v ON_ERROR_STOP=1 -q -d "$DB" <<SQL
 SET session_replication_role = replica;
+DELETE FROM ar.credit_policy WHERE tenant_id = '$T1';
+DELETE FROM ar.write_off_charge WHERE tenant_id = '$T1';
+DELETE FROM ar.write_off WHERE tenant_id = '$T1';
+DELETE FROM ar.collection_allocation WHERE tenant_id = '$T1';
+DELETE FROM ar.collection WHERE tenant_id = '$T1';
 DELETE FROM ar.credit_account_change WHERE tenant_id = '$T1';
 DELETE FROM ar.receivable_entry WHERE tenant_id = '$T1';
 DELETE FROM ar.credit_account WHERE tenant_id = '$T1';

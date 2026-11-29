@@ -76,6 +76,7 @@ builder.Services.AddSingleton<IRetention, RetailCloud.Platform.Infrastructure.Po
 }
 
 builder.Services.AddSingleton<ICreditLedger, RetailCloud.Receivables.Infrastructure.PostgresCreditLedger>();
+builder.Services.AddSingleton<ICreditPolicies, RetailCloud.Receivables.Infrastructure.PostgresCreditPolicies>();
 // US-121: credit accounts. Off until their identity keys are configured: the endpoints then answer 503 credit-not-configured.
 {
     string? encKey = builder.Configuration["Receivables:EncryptionKey"], idxKey = builder.Configuration["Receivables:IndexKey"];
@@ -1082,6 +1083,31 @@ v1.MapIdempotentPost<WriteOffInput>("/receivables/write-offs", "receivables.writ
         return CommandResult.Created(new { id = done.Id, amount = Money(done.Amount), invoices = target.ChargeIds!.Count, journalEntryId = entry.Value.Id });
     })
     .RequirePermission(Permissions.ReceivablesWriteoff);
+
+// ---------------- US-125: the store's choice of reminders and the automatic block (CRD-007, CRD-008); both off until set
+object CreditPolicyJson(CreditPolicy p) => new { autoBlockDays = p.AutoBlockDays, remindBeforeDays = p.RemindBeforeDays, remindAfterDays = p.RemindAfterDays };
+
+v1.MapGet("/settings/credit-policy", async (RequestContext ctx, IUnitOfWork uow, ICreditPolicies policies, CancellationToken ct) =>
+        Results.Ok(CreditPolicyJson(await uow.ExecuteAsync(ctx, (s, c) => policies.GetAsync(s, c), ct))))
+    .RequirePermission(Permissions.CreditAccountManage);
+
+v1.MapPut("/settings/credit-policy", async (CreditPolicyInput body, RequestContext ctx, IUnitOfWork uow, ICreditPolicies policies, HttpContext http, CancellationToken ct) =>
+    {
+        var policy = new CreditPolicy(body.AutoBlockDays, body.RemindBeforeDays, body.RemindAfterDays);
+        var errors = new Dictionary<string, string[]>();
+        if (body.AutoBlockDays is not (null or >= 1 and <= 365)) errors["autoBlockDays"] = ["1-365 or absent"];
+        if (body.RemindBeforeDays is not (null or >= 1 and <= 30)) errors["remindBeforeDays"] = ["1-30 or absent"];
+        if (body.RemindAfterDays is not (null or >= 1 and <= 90)) errors["remindAfterDays"] = ["1-90 or absent"];
+        if (errors.Count > 0) return Problems.Validation(http, errors);
+        return await uow.ExecuteAsync(ctx, async (s, c) =>
+        {
+            CreditPolicy before = await policies.GetAsync(s, c);
+            await policies.SetAsync(s, policy, ctx.User!.Value.Value, c);
+            await Audit(http, s, ActorOf(ctx, http), new AuditEntry("credit.policy.changed", "CreditPolicy", null, null, new { before = CreditPolicyJson(before), after = CreditPolicyJson(policy) }), c);
+            return Results.Ok(CreditPolicyJson(policy));
+        }, ct);
+    })
+    .RequirePermission(Permissions.CreditAccountManage);
 
 // ---------------- US-141: the customer's phone sign-in (CUS-001/002/002.1, TM-043) and the portal's first calls
 RouteGroupBuilder customerApi = app.MapGroup("/api/v1/c");
@@ -6105,6 +6131,7 @@ internal sealed record CountCreateInput(Guid? WarehouseId, string? Scope, Guid[]
 internal sealed record CountEntryInput(Guid? VariantId, string? Qty);
 internal sealed record CountEntriesInput(CountEntryInput?[]? Entries, string? ClientBatchId);
 internal sealed record VersionInput(int? ExpectedVersion);
+internal sealed record CreditPolicyInput(int? AutoBlockDays, int? RemindBeforeDays, int? RemindAfterDays);
 internal sealed record WriteOffInput(Guid[]? ChargeIds, string? Reason, Guid? ApprovalId);
 internal sealed record CollectionAllocationInput(Guid? ChargeId, string? Amount);
 internal sealed record CollectionInput(Guid? CreditAccountId, string? Amount, string? Method, string? ReferenceNo, Guid? ShiftId, CollectionAllocationInput[]? Allocations);
