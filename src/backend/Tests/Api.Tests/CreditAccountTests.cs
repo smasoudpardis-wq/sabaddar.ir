@@ -20,6 +20,7 @@ public sealed class CreditAccountTests : IClassFixture<ApiFactory>, IAsyncLifeti
     private readonly Guid _tenant = Guid.CreateVersion7();
     private readonly Dictionary<string, (Guid Id, string Sub)> _u = [];
     private static readonly string Cs = Environment.GetEnvironmentVariable("RC_TEST_PG") ?? "Host=unused";
+    private static readonly NpgsqlDataSource Ds = NpgsqlDataSource.Create(Cs);   // one pool for the whole class: a new source per call leaks connections
 
     public CreditAccountTests(ApiFactory factory) => _factory = factory;
 
@@ -30,8 +31,7 @@ public sealed class CreditAccountTests : IClassFixture<ApiFactory>, IAsyncLifeti
             return;
         }
 
-        await using var ds = NpgsqlDataSource.Create(Cs);
-        var uow = new PostgresUnitOfWork(ds);
+        var uow = new PostgresUnitOfWork(Ds);
         foreach (string n in new[] { "owner", "accountant", "cashier" })
         {
             _u[n] = (Guid.CreateVersion7(), $"cr-{n}-{Guid.NewGuid()}");
@@ -67,7 +67,7 @@ public sealed class CreditAccountTests : IClassFixture<ApiFactory>, IAsyncLifeti
     }
 
     private async Task<T> Scalar<T>(string sql, params object[] args) =>
-        await new PostgresUnitOfWork(NpgsqlDataSource.Create(Cs)).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), async (s, ct) =>
+        await new PostgresUnitOfWork(Ds).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), async (s, ct) =>
         {
             await using NpgsqlCommand cmd = ((PostgresUnitOfWorkScope)s).Command(sql);
             foreach (object a in args)
@@ -95,8 +95,7 @@ public sealed class CreditAccountTests : IClassFixture<ApiFactory>, IAsyncLifeti
     {
         Guid global = Guid.CreateVersion7(), member = Guid.CreateVersion7();
         string code = "CU-" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
-        await using var ds = NpgsqlDataSource.Create(Cs);
-        await new PostgresUnitOfWork(ds).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), async (s, ct) =>
+        await new PostgresUnitOfWork(Ds).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), async (s, ct) =>
         {
             await Exec(s, ct, "INSERT INTO cid.global_customer (id, public_code) VALUES ($1, $2)", global, code);
             await Exec(s, ct, "INSERT INTO cid.tenant_customer_membership (tenant_id, id, global_customer_id, join_source) VALUES ($1, $2, $3, 'Pos')", _tenant, member, global);
@@ -291,10 +290,10 @@ public sealed class CreditAccountTests : IClassFixture<ApiFactory>, IAsyncLifeti
         Assert.Equal("Suspended", (await Body(await Patch("accountant", id, new { expectedVersion = 0, status = "Suspended", reason = "تأخیر" }))).GetProperty("status").GetString());
         Assert.Equal("Active", (await Body(await Patch("accountant", id, new { expectedVersion = 1, status = "Active" }))).GetProperty("status").GetString());
 
-        await new PostgresUnitOfWork(NpgsqlDataSource.Create(Cs)).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), (s, ct) =>
+        await new PostgresUnitOfWork(Ds).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), (s, ct) =>
             Exec(s, ct, "UPDATE ar.credit_account SET outstanding = 500 WHERE id = $1", id));
         Assert.Equal("credit-account-has-balance", await Code(await Patch("accountant", id, new { expectedVersion = 2, status = "Closed" })));
-        await new PostgresUnitOfWork(NpgsqlDataSource.Create(Cs)).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), (s, ct) =>
+        await new PostgresUnitOfWork(Ds).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), (s, ct) =>
             Exec(s, ct, "UPDATE ar.credit_account SET outstanding = 0 WHERE id = $1", id));
         Assert.Equal("Closed", (await Body(await Patch("accountant", id, new { expectedVersion = 2, status = "Closed" }))).GetProperty("status").GetString());
         Assert.Equal("credit-account-closed", await Code(await Patch("accountant", id, new { expectedVersion = 3, creditLimit = "1" })));

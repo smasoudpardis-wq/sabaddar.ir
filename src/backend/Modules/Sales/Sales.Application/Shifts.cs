@@ -31,6 +31,9 @@ public interface IShifts
     /// <summary>The register's shift that is not yet closed (at most one, DI-008), if any.</summary>
     Task<ShiftView?> CurrentAsync(IUnitOfWorkScope scope, Guid registerId, CancellationToken cancellationToken);
 
+    /// <summary>The shift this cashier has open now (the latest one if a register was reopened), if any: where cash they take outside a sale goes (US-123).</summary>
+    Task<ShiftView?> OpenOfAsync(IUnitOfWorkScope scope, Guid cashier, CancellationToken cancellationToken);
+
     Task<ShiftResult<CashMovementView>> RecordCashAsync(IUnitOfWorkScope scope, Guid shiftId, bool cashIn, long amount, string reason, Guid by,
         CancellationToken cancellationToken);
 

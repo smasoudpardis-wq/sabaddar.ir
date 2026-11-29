@@ -21,6 +21,9 @@ const ERRORS: Record<string, string> = {
   'version-conflict': 'این حساب هم‌زمان تغییر کرده است؛ دوباره بارگذاری کنید.',
   'credit-not-configured': 'نسیه هنوز برای این محیط راه‌اندازی نشده است.',
   'approval-not-yet': 'هنوز مدیر دیگری این درخواست را تأیید نکرده است.',
+  'no-open-shift': 'برای دریافت نقد ابتدا شیفت خود را باز کنید؛ پول در کشوی همان شیفت ثبت می‌شود.',
+  'duplicate-reference': 'این شماره‌ی رسید کارتخوان امروز قبلاً ثبت شده است.',
+  'shift-not-open': 'شیفت باز نیست.',
 };
 
 /**
@@ -36,6 +39,8 @@ export default function CreditAccountsPage() {
   const [form, setForm] = useState({ type: 'Individual', fullName: '', nationalId: '', economicCode: '', limit: '', term: '30' });
   const [pending, setPending] = useState<{ approvalId: string; key: string; body: string; value: string } | null>(null);
   const [edit, setEdit] = useState<Record<string, { limit: string; term: string }>>({});
+  const [pay, setPay] = useState<Record<string, { amount: string; method: string; reference: string }>>({});
+  const [received, setReceived] = useState<{ id: string; advance: string; invoices: number } | null>(null);
   const [raise, setRaise] = useState<{ id: string; approvalId: string; body: Record<string, unknown>; value: string } | null>(null);
 
   async function load() {
@@ -102,6 +107,20 @@ export default function CreditAccountsPage() {
     setError(await codeOf(r));
   }
 
+  async function collect(a: Account) {
+    setError(''); setReceived(null);
+    const p = pay[a.id] ?? { amount: '', method: 'Cash', reference: '' };
+    const body = { creditAccountId: a.id, amount: p.amount.replace(/\D/g, ''), method: p.method, ...(p.method === 'ExternalCardTerminal' ? { referenceNo: p.reference.trim() } : {}) };
+    const r = await fetch('/bff/receivables/collections', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf(), 'idempotency-key': crypto.randomUUID().replace(/-/g, '') }, body: JSON.stringify(body),
+    });
+    if (r.status !== 201) return setError(await codeOf(r));
+    const c = await r.json() as { id: string; advanceCreated: string; allocations: unknown[] };
+    setReceived({ id: c.id, advance: c.advanceCreated, invoices: c.allocations.length });
+    setPay((d) => ({ ...d, [a.id]: { amount: '', method: p.method, reference: '' } }));
+    void load();
+  }
+
   if (!items) return <p>در حال بارگذاری…</p>;
   return (
     <section>
@@ -136,16 +155,33 @@ export default function CreditAccountsPage() {
         </p>
       )}
 
+      {received && <p role="status" data-testid="credit-received">دریافت ثبت شد؛ {received.invoices.toLocaleString('fa-IR')} فاکتور تسویه یا کم شد{Number(received.advance) > 0 ? ` و ${rial(received.advance)} ریال پیش‌دریافت مشتری شد` : ''}.</p>}
       <h2>حساب‌ها</h2>
       {items.length === 0 ? <p data-testid="credit-empty">هنوز حسابی ساخته نشده است.</p> : (
         <table data-testid="credit-accounts">
-          <thead><tr><th>مشتری</th><th>سقف</th><th>مانده</th><th>قابل استفاده</th><th>مهلت (روز)</th><th>وضعیت</th><th>تغییر</th></tr></thead>
+          <thead><tr><th>مشتری</th><th>سقف</th><th>مانده</th><th>قابل استفاده</th><th>مهلت (روز)</th><th>وضعیت</th><th>دریافت</th><th>تغییر</th></tr></thead>
           <tbody>
             {items.map((a) => (
               <tr key={a.id} data-testid={`credit-${a.id}`}>
                 <td>{a.maskedName}</td><td>{rial(a.creditLimit)}</td><td>{rial(a.outstanding)}</td><td>{rial(a.available)}</td>
                 <td>{a.paymentTermDays.toLocaleString('fa-IR')}</td>
                 <td>{STATUS[a.status] ?? a.status}{a.oldestOverdueDueDate ? ` · سررسید گذشته از ${new Date(a.oldestOverdueDueDate).toLocaleDateString('fa-IR')}` : ''}</td>
+                <td>
+                  {a.status !== 'Closed' && (
+                    <>
+                      <input aria-label="مبلغ دریافتی" data-testid={`credit-payamount-${a.id}`} dir="ltr" inputMode="numeric" value={pay[a.id]?.amount ?? ''}
+                        onChange={(e) => setPay({ ...pay, [a.id]: { amount: e.target.value, method: pay[a.id]?.method ?? 'Cash', reference: pay[a.id]?.reference ?? '' } })} />{' '}
+                      <select aria-label="روش دریافت" value={pay[a.id]?.method ?? 'Cash'}
+                        onChange={(e) => setPay({ ...pay, [a.id]: { amount: pay[a.id]?.amount ?? '', method: e.target.value, reference: pay[a.id]?.reference ?? '' } })}>
+                        <option value="Cash">نقد</option><option value="ExternalCardTerminal">کارتخوان</option></select>{' '}
+                      {(pay[a.id]?.method ?? 'Cash') === 'ExternalCardTerminal' && (
+                        <input aria-label="شماره‌ی رسید کارتخوان" dir="ltr" value={pay[a.id]?.reference ?? ''}
+                          onChange={(e) => setPay({ ...pay, [a.id]: { amount: pay[a.id]?.amount ?? '', method: 'ExternalCardTerminal', reference: e.target.value } })} />
+                      )}{' '}
+                      <button type="button" style={{ minHeight: 44 }} data-testid={`credit-collect-${a.id}`} disabled={!pay[a.id]?.amount} onClick={() => void collect(a)}>ثبت دریافت</button>
+                    </>
+                  )}
+                </td>
                 <td>
                   {a.status !== 'Closed' && (
                     <>

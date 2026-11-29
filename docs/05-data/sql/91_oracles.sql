@@ -123,6 +123,12 @@ BEGIN
       FROM ar.credit_account a LEFT JOIN ar.receivable_entry r ON r.account_id = a.id
       GROUP BY a.id, a.outstanding HAVING a.outstanding <> COALESCE(sum(r.sign * r.amount), 0);
 
+    -- O-15 an invoice's open amount = its amount − what collections allocated to it (write-offs and credit notes extend this when they land)
+    RETURN QUERY SELECT 'O-15', t, format('charge=%s open=%s expected=%s', c.id, c.open_amount, c.amount - COALESCE(sum(al.amount), 0))
+      FROM ar.receivable_entry c LEFT JOIN ar.collection_allocation al ON al.charge_id = c.id AND al.tenant_id = c.tenant_id
+      WHERE c.entry_type = 'Charge'
+      GROUP BY c.id, c.open_amount, c.amount HAVING c.open_amount <> c.amount - COALESCE(sum(al.amount), 0);
+
     -- O-14 audit hash chain intact
     RETURN QUERY SELECT 'O-14', t, format('chain broken at seq %s', audit.verify_chain())
       WHERE audit.verify_chain() IS NOT NULL;

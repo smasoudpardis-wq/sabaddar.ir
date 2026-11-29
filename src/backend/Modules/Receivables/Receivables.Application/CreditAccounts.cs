@@ -83,7 +83,37 @@ public interface ICreditLedger
     Task<ChargeResult> ChargeAsync(IUnitOfWorkScope scope, Guid tenantCustomerId, Guid saleId, long amount, DateOnly today, bool overridden, CancellationToken cancellationToken);
 
     Task<SaleCredit?> ForSaleAsync(IUnitOfWorkScope scope, Guid saleId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// CRD-004 / BR-084: locks the account and its open invoices, splits <paramref name="amount"/> over them (oldest due date first, or as the user chose),
+    /// writes the collection, its allocations (the database takes each off its invoice), the ledger entry and the projections, in the caller's transaction.
+    /// Whatever no invoice takes becomes the customer's advance.
+    /// </summary>
+    Task<CollectResult> CollectAsync(IUnitOfWorkScope scope, Guid accountId, long amount, string method, string? referenceNo, Guid? shiftId, Guid? paymentId,
+        IReadOnlyList<ManualAllocation>? manual, Guid by, CancellationToken cancellationToken);
+
+    /// <summary>The entry that posted the collection, attached once.</summary>
+    Task AttachJournalAsync(IUnitOfWorkScope scope, Guid collectionId, Guid journalEntryId, CancellationToken cancellationToken);
 }
+
+/// <summary>An invoice with something still owed, as the allocation sees it.</summary>
+public sealed record OpenCharge(Guid Id, Guid? SaleId, DateOnly DueDate, DateTimeOffset RecordedAt, long OpenAmount);
+
+public sealed record ManualAllocation(Guid ChargeId, long Amount);
+
+public sealed record Allocation(Guid ChargeId, Guid? SaleId, long Amount);
+
+public enum CollectOutcome
+{
+    Done,
+    NoAccount,
+    Closed,
+    BadAllocation,
+}
+
+public sealed record CollectionView(Guid Id, long Amount, IReadOnlyList<Allocation> Allocations, long Advance, DateTimeOffset RecordedAt);
+
+public sealed record CollectResult(CollectOutcome Outcome, CollectionView? Collection = null, Guid TenantCustomerId = default);
 
 /// <summary>BR-080 / BR-081 rules, free of storage.</summary>
 public static partial class CreditRules
@@ -162,6 +192,47 @@ public static partial class CreditRules
     /// <summary>The approval fits this sale and this credit amount, and nothing else (D-61).</summary>
     public static string SaleBinding(Guid saleId, long amount) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"credit-sale|{saleId:N}|{amount}")))[..32];
+
+    /// <summary>BR-084: the oldest due date is paid first (then the earliest recorded); what is left after every invoice is the advance.</summary>
+    public static (IReadOnlyList<Allocation> Allocations, long Advance) Fifo(IReadOnlyList<OpenCharge> open, long amount)
+    {
+        var result = new List<Allocation>();
+        long left = amount;
+        foreach (OpenCharge c in open.Where(x => x.OpenAmount > 0).OrderBy(x => x.DueDate).ThenBy(x => x.RecordedAt).ThenBy(x => x.Id))
+        {
+            if (left == 0) break;
+            long take = Math.Min(left, c.OpenAmount);
+            result.Add(new Allocation(c.Id, c.SaleId, take));
+            left -= take;
+        }
+
+        return (result, left);
+    }
+
+    /// <summary>
+    /// BR-084: the user chose the invoices: each must be open for at least what is given to it, none twice, and together no more than was paid.
+    /// What is not given to any invoice is the advance. Null when it fits, otherwise why not.
+    /// </summary>
+    public static string? Manual(IReadOnlyList<OpenCharge> open, IReadOnlyList<ManualAllocation> chosen, long amount, out IReadOnlyList<Allocation> allocations, out long advance)
+    {
+        var result = new List<Allocation>();
+        allocations = result;
+        advance = amount;
+        long sum = 0;
+        foreach (ManualAllocation m in chosen)
+        {
+            if (m.Amount <= 0) return "amount";
+            if (result.Any(a => a.ChargeId == m.ChargeId)) return "duplicate";
+            if (open.FirstOrDefault(c => c.Id == m.ChargeId) is not { } charge) return "unknown-charge";
+            if (m.Amount > charge.OpenAmount) return "exceeds-open";
+            result.Add(new Allocation(charge.Id, charge.SaleId, m.Amount));
+            sum += m.Amount;
+        }
+
+        if (sum > amount) return "exceeds-amount";
+        advance = amount - sum;
+        return null;
+    }
 
     public static bool ValidTerm(int days) => days is >= 0 and <= 365;
 

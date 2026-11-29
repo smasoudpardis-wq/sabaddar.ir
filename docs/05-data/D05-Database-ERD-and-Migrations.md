@@ -485,6 +485,8 @@ CALL core.enable_tenant_rls('sales.sale');   -- ENABLE + FORCE + policy tenant_i
 
 **پیاده‌سازی (US-122):** فروش نسیه روی همان `ar.credit_account` و `ar.receivable_entry` ساخته شده است: Finalize ابتدا ردیف حساب را `FOR UPDATE` قفل می‌کند، سپس یک `Charge` (`source_type='Sale'`، یکتا به فروش با `UNIQUE (tenant_id, source_type, source_id, entry_type)`) می‌نویسد و `outstanding` را هم‌تراکنش بالا می‌برد؛ `sales.sale_tender` برای `CustomerCredit` `payment_id` ندارد (CHECK موجود). سند فروش `TradeReceivables` را با تفصیلی مشتری (`detail_type='Customer'`، `detail_id` = شناسه‌ی عضو) بدهکار می‌کند (DI-043).
 
+**پیاده‌سازی (US-123):** `ar.collection` (هر رسید دریافت: مبلغ = تخصیص‌یافته + پیش‌دریافت، روش، رسید کارتخوان، شیفت، Payment و سند) و `ar.collection_allocation` (کدام فاکتور چه مبلغی گرفت) فقط‌افزودنی‌اند؛ تنها استثنا الصاق یک‌باره‌ی `journal_entry_id` است. `ar.collection_allocation_apply` هنگام درج تخصیص، `open_amount` فاکتور را کم می‌کند و اگر بیش از باز بودن یا برای حساب دیگری باشد `RC039` می‌دهد؛ پس پایگاه داده اجازه نمی‌دهد فاکتوری دوبار پرداخت شود. `credit_account.advance` پیش‌دریافت مشتری است (حساب 2102 در دفترکل). Oracle O-15 اینها را با هم می‌سنجد.
+
 ---
 
 ## 10. نقشه حفاظت داده (Data Protection Map)

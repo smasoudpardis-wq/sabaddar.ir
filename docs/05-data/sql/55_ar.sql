@@ -15,6 +15,7 @@ CREATE TABLE ar.credit_account (
   block_on_overdue   boolean NOT NULL DEFAULT true,
   status             text NOT NULL DEFAULT 'Active' CHECK (status IN ('Active','Suspended','Closed')),
   outstanding        bigint NOT NULL DEFAULT 0,  -- projection of ar.receivable_entry (DI-050)
+  advance            bigint NOT NULL DEFAULT 0 CHECK (advance >= 0),  -- paid ahead of any invoice (BR-084): the customer's credit, usable on a later sale
   version            bigint NOT NULL DEFAULT 0,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, tenant_customer_id),
@@ -55,8 +56,8 @@ BEGIN
   IF NEW.status = 'Closed' AND OLD.status <> 'Closed' AND NEW.outstanding <> 0 THEN
     RAISE EXCEPTION 'a credit account with a balance is not closed' USING ERRCODE = 'RC038';
   END IF;
-  IF (to_jsonb(NEW) - ARRAY['credit_limit','payment_term_days','block_on_overdue','status','outstanding','version'])
-     IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['credit_limit','payment_term_days','block_on_overdue','status','outstanding','version']) THEN
+  IF (to_jsonb(NEW) - ARRAY['credit_limit','payment_term_days','block_on_overdue','status','outstanding','advance','version'])
+     IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['credit_limit','payment_term_days','block_on_overdue','status','outstanding','advance','version']) THEN
     RAISE EXCEPTION 'the identity and owner of a credit account are fixed' USING ERRCODE = 'RC001';
   END IF;
   RETURN NEW;
@@ -98,6 +99,69 @@ BEGIN
 END $$;
 CREATE TRIGGER tr_ar_guard BEFORE UPDATE OR DELETE ON ar.receivable_entry
   FOR EACH ROW EXECUTE FUNCTION ar.guard_entry();
+
+-- US-123 / CRD-004 / BR-084: money taken from a customer against what they owe. One row per receipt; its allocations say which invoices
+-- (Charges) it paid, oldest due date first unless the user chose. Whatever no invoice can take is the customer's advance. A fact: append-only
+-- except that the journal entry is attached once, in the same transaction.
+CREATE TABLE ar.collection (
+  tenant_id        uuid NOT NULL,
+  id               uuid NOT NULL,
+  account_id       uuid NOT NULL,
+  amount           bigint NOT NULL CHECK (amount > 0),
+  allocated        bigint NOT NULL CHECK (allocated >= 0),
+  advance          bigint NOT NULL CHECK (advance >= 0),
+  method           text   NOT NULL CHECK (method IN ('Cash','ExternalCardTerminal','OnlineGateway')),
+  reference_no     text,
+  shift_id         uuid,
+  payment_id       uuid,
+  journal_entry_id uuid,
+  recorded_by      uuid NOT NULL,
+  recorded_at      timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, account_id) REFERENCES ar.credit_account (tenant_id, id),
+  CHECK (allocated + advance = amount)
+);
+CREATE INDEX ix_ar_collection_account ON ar.collection (tenant_id, account_id, recorded_at);
+CALL core.enable_tenant_rls('ar.collection');
+CREATE OR REPLACE FUNCTION ar.collection_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR OLD.journal_entry_id IS NOT NULL
+     OR (to_jsonb(NEW) - 'journal_entry_id') IS DISTINCT FROM (to_jsonb(OLD) - 'journal_entry_id') THEN
+    RAISE EXCEPTION 'a collection is a fact: only its journal entry is attached, once' USING ERRCODE = 'RC001';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER tr_ar_collection_guard BEFORE UPDATE OR DELETE ON ar.collection FOR EACH ROW EXECUTE FUNCTION ar.collection_guard();
+
+CREATE TABLE ar.collection_allocation (
+  tenant_id     uuid NOT NULL,
+  collection_id uuid NOT NULL,
+  charge_id     uuid NOT NULL,
+  amount        bigint NOT NULL CHECK (amount > 0),
+  PRIMARY KEY (tenant_id, collection_id, charge_id),
+  FOREIGN KEY (tenant_id, collection_id) REFERENCES ar.collection (tenant_id, id),
+  FOREIGN KEY (tenant_id, charge_id) REFERENCES ar.receivable_entry (tenant_id, id)
+);
+CALL core.enable_tenant_rls('ar.collection_allocation');
+
+-- The allocation itself takes the amount off the invoice, so the database never lets an invoice be paid twice over (RC039).
+CREATE OR REPLACE FUNCTION ar.collection_allocation_apply() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v_account uuid; v_other uuid;
+BEGIN
+  SELECT account_id INTO v_account FROM ar.collection WHERE tenant_id = NEW.tenant_id AND id = NEW.collection_id;
+  UPDATE ar.receivable_entry SET open_amount = open_amount - NEW.amount
+   WHERE tenant_id = NEW.tenant_id AND id = NEW.charge_id AND entry_type = 'Charge' AND account_id = v_account AND open_amount >= NEW.amount;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'allocation of % to charge % exceeds what is open or is for another account', NEW.amount, NEW.charge_id USING ERRCODE = 'RC039';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER tr_ar_allocation_apply BEFORE INSERT ON ar.collection_allocation FOR EACH ROW EXECUTE FUNCTION ar.collection_allocation_apply();
+CREATE OR REPLACE FUNCTION ar.collection_allocation_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'allocations are append-only' USING ERRCODE = 'RC001';
+END $$;
+CREATE TRIGGER tr_ar_allocation_ao BEFORE UPDATE OR DELETE ON ar.collection_allocation FOR EACH ROW EXECUTE FUNCTION ar.collection_allocation_append_only();
 
 GRANT USAGE ON SCHEMA ar TO rc_app, rc_worker, rc_reporting;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA ar TO rc_app;

@@ -932,6 +932,19 @@ try {
   await page.getByTestId('credit-raise-pending').waitFor();
   check('CA03', 'a limit raised past the threshold waits for another manager instead of being applied',
     ((await page.getByTestId('credit-accounts').textContent()) ?? '').includes('۵٬۰۰۰٬۰۰۰'), '');
+  // CA04 US-123: a receipt on a card slip with nothing owed is all advance, shown to the cashier; the same slip twice is refused (CRD-004, BR-084, PAY-002.1)
+  const creditRowId = (await page.locator('[data-testid^="credit-payamount-"]').first().getAttribute('data-testid')).replace('credit-payamount-', '');
+  await page.getByTestId(`credit-payamount-${creditRowId}`).fill('100000');
+  await page.locator(`[data-testid="credit-${creditRowId}"] select`).selectOption('ExternalCardTerminal');
+  await page.locator(`[data-testid="credit-${creditRowId}"] input[aria-label="شماره‌ی رسید کارتخوان"]`).fill('E2ESLIP01');
+  await page.getByTestId(`credit-collect-${creditRowId}`).click();
+  const received = ((await page.getByTestId('credit-received').textContent()) ?? '');
+  await page.getByTestId(`credit-payamount-${creditRowId}`).fill('100000');
+  await page.locator(`[data-testid="credit-${creditRowId}"] input[aria-label="شماره‌ی رسید کارتخوان"]`).fill('E2ESLIP01');
+  await page.getByTestId(`credit-collect-${creditRowId}`).click();
+  const slipTwice = ((await page.getByTestId('credit-error').textContent()) ?? '');
+  check('CA04', 'a card receipt with nothing owed becomes the customer\'s advance; the same slip twice is refused',
+    received.includes('پیش‌دریافت') && slipTwice.includes('قبلاً ثبت'), `${received} | ${slipTwice}`);
   await shot(page, 'credit-accounts');
   await page.goto(BFF);
   await page.getByTestId('logout').waitFor();

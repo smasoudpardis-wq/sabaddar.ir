@@ -25,6 +25,7 @@ public sealed class CreditSaleTests : IClassFixture<ApiFactory>, IAsyncLifetime
     private readonly string _device = "dev-crs-" + Guid.NewGuid();
     private readonly Dictionary<string, (Guid Id, string Sub)> _u = [];
     private static readonly string Cs = Environment.GetEnvironmentVariable("RC_TEST_PG") ?? "Host=unused";
+    private static readonly NpgsqlDataSource Ds = NpgsqlDataSource.Create(Cs);   // one pool for the whole class: a new source per call leaks connections
 
     public CreditSaleTests(ApiFactory factory) => _factory = factory;
 
@@ -35,8 +36,7 @@ public sealed class CreditSaleTests : IClassFixture<ApiFactory>, IAsyncLifetime
             return;
         }
 
-        await using var ds = NpgsqlDataSource.Create(Cs);
-        var uow = new PostgresUnitOfWork(ds);
+        var uow = new PostgresUnitOfWork(Ds);
         foreach (string n in new[] { "owner", "cashier", "cashier2" })
         {
             _u[n] = (Guid.CreateVersion7(), $"crs-{n}-{Guid.NewGuid()}");
@@ -79,7 +79,7 @@ public sealed class CreditSaleTests : IClassFixture<ApiFactory>, IAsyncLifetime
     }
 
     private async Task<T> Scalar<T>(string sql, params object[] args) =>
-        await new PostgresUnitOfWork(NpgsqlDataSource.Create(Cs)).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), async (s, ct) =>
+        await new PostgresUnitOfWork(Ds).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), async (s, ct) =>
         {
             await using NpgsqlCommand cmd = ((PostgresUnitOfWorkScope)s).Command(sql);
             foreach (object a in args)
@@ -394,7 +394,7 @@ public sealed class CreditSaleTests : IClassFixture<ApiFactory>, IAsyncLifetime
     }
 
     private async Task Exec(string sql, params object[] args) =>
-        await new PostgresUnitOfWork(NpgsqlDataSource.Create(Cs)).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), async (s, ct) =>
+        await new PostgresUnitOfWork(Ds).ExecuteAsync(new FixedTenantContext(new TenantId(_tenant)), async (s, ct) =>
         {
             await using NpgsqlCommand cmd = ((PostgresUnitOfWorkScope)s).Command(sql);
             foreach (object a in args)

@@ -858,6 +858,113 @@ v1.MapPatch("/credit-accounts/{creditAccountId:guid}", async (Guid creditAccount
     })
     .RequirePermission(Permissions.CreditAccountManage);
 
+// ---------------- US-123: money taken from a customer against what they owe (CRD-004, BR-084, UC-11). Oldest due date first unless the user
+// chose the invoices; the rest is the customer's advance. One transaction: the collection and its allocations, the ledger entry and the
+// projections, the cash in the shift's drawer (or the card payment with its slip reference) and the journal entry.
+v1.MapIdempotentPost<CollectionInput>("/receivables/collections", "receivables.record-collection", async (body, scope, http, ct) =>
+    {
+        RequestContext ctx = http.RequestServices.GetRequiredService<RequestContext>();
+        var errors = new Dictionary<string, string[]>();
+        if (body.CreditAccountId is null) errors["creditAccountId"] = ["required"];
+        if (!TryMoney(body.Amount, positive: true, out long amount)) errors["amount"] = ["positive rial amount as a whole-number string"];
+        if (body.Method is not ("Cash" or "ExternalCardTerminal")) errors["method"] = ["Cash|ExternalCardTerminal"];
+        if (body.Method == "ExternalCardTerminal" && !PaymentRules.ValidReference(body.ReferenceNo)) errors["referenceNo"] = ["4-32 letters or digits from the card terminal's slip"];
+        if (body.Method == "Cash" && body.ReferenceNo is not null) errors["referenceNo"] = ["only for ExternalCardTerminal"];
+        var chosen = new List<ManualAllocation>();
+        for (int i = 0; i < (body.Allocations?.Length ?? 0) && errors.Count == 0; i++)
+        {
+            CollectionAllocationInput a = body.Allocations![i];
+            if (a.ChargeId is null || !TryMoney(a.Amount, positive: true, out long part)) errors[$"allocations[{i}]"] = ["chargeId and a positive amount"];
+            else chosen.Add(new ManualAllocation(a.ChargeId.Value, part));
+        }
+
+        if (chosen.Count > 100) errors["allocations"] = ["up to 100"];
+        if (errors.Count > 0) return CommandResult.Fail(Problems.Validation(http, errors));
+
+        // whose drawer, and in which branch: cash goes into the cashier's own open shift; a card slip is taken where the device is
+        ScopeRef where = ScopeRef.Tenant;
+        IShifts shifts = http.RequestServices.GetRequiredService<IShifts>();
+        ShiftView? shift = null;
+        if (body.Method == "Cash")
+        {
+            // the cash goes into the cashier's own drawer: the shift named, or else the one they have open
+            shift = body.ShiftId is { } named ? await shifts.GetAsync(scope, named, ct) : await shifts.OpenOfAsync(scope, ctx.User!.Value.Value, ct);
+            if (shift is null && body.ShiftId is null)
+            {
+                return CommandResult.Fail(Problems.Create(http, StatusCodes.Status409Conflict, "no-open-shift", "Open a shift first: the cash goes into its drawer (BR-050)"));
+            }
+
+            if (shift is null || shift.CashierId != ctx.User!.Value.Value) return CommandResult.Fail(Problems.NotFound(http));
+            if (shift.Status != "Open") return CommandResult.Fail(Problems.Create(http, StatusCodes.Status409Conflict, "shift-not-open", "The shift is not open (BR-050)"));
+            where = new ScopeRef(ScopeType.Branch, shift.BranchId, shift.BranchId);
+        }
+        else if (ctx.Terminal is { } device)
+        {
+            where = new ScopeRef(ScopeType.Branch, device.BranchId, device.BranchId);
+        }
+
+        if (!AccessPolicy.Allows(ctx.ActiveMembership!.Assignments, Permissions.ReceivablesCollect, where)) return CommandResult.Fail(Forbidden(http));
+
+        ICreditLedger ledger = http.RequestServices.GetRequiredService<ICreditLedger>();
+        DateTimeOffset now = http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
+        Guid accountId = body.CreditAccountId!.Value;
+
+        // the card slip first: a slip already used is refused before anything is written
+        Guid? paymentId = null;
+        if (body.Method == "ExternalCardTerminal")
+        {
+            TenantProfile profile = (await http.RequestServices.GetRequiredService<ITenantProfileQuery>().GetAsync(ctx.ActiveTenant!.Value, ct))!;
+            DateOnly businessDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById(profile.TimeZone)).DateTime);
+            PaymentResult card = await http.RequestServices.GetRequiredService<IPayments>().RecordManualCardAsync(scope, amount, body.ReferenceNo!, null, null, null,
+                new PaymentOrigin(null, null, null, ctx.User!.Value.Value, businessDate), ct);
+            if (card.Outcome == PaymentOutcome.DuplicateReference)
+            {
+                return CommandResult.Fail(Problems.WithContext(http, StatusCodes.Status409Conflict, "duplicate-reference",
+                    "This card reference was already recorded today", new { existingPaymentId = card.ExistingPaymentId }));
+            }
+
+            paymentId = card.Payment!.Id;
+        }
+
+        CollectResult done = await ledger.CollectAsync(scope, accountId, amount, body.Method!, body.ReferenceNo, shift?.Id, paymentId, chosen.Count > 0 ? chosen : null, ctx.User!.Value.Value, ct);
+        if (done.Outcome == CollectOutcome.NoAccount) return CommandResult.Fail(Problems.NotFound(http));
+        if (done.Outcome == CollectOutcome.Closed) return CommandResult.Fail(Problems.Create(http, StatusCodes.Status409Conflict, "credit-account-closed", "A closed account takes no collection"));
+        if (done.Outcome == CollectOutcome.BadAllocation)
+        {
+            return CommandResult.Fail(Problems.Validation(http, new Dictionary<string, string[]> { ["allocations"] = ["each charge open for its part, none twice, together no more than the amount"] }));
+        }
+
+        CollectionView c = done.Collection!;
+        long allocated = c.Amount - c.Advance;
+        if (shift is not null)
+        {
+            ShiftResult<CashMovementView> cash = await shifts.RecordCashAsync(scope, shift.Id, true, amount, "دریافت از مشتری", ctx.User!.Value.Value, ct);
+            if (cash.Outcome != ShiftOutcome.Done) return CommandResult.Fail(Problems.Create(http, StatusCodes.Status409Conflict, "shift-not-open", "The shift is not open (BR-050)"));
+        }
+
+        AccountingResult<JournalView> entry = await http.RequestServices.GetRequiredService<IJournals>()
+            .PostAutomaticAsync(scope, CollectionRule.For(c.Id, body.Method!, allocated, c.Advance, done.TenantCustomerId, now), ct);
+        if (entry.Outcome != AccountingOutcome.Done) return CommandResult.Fail(AutomaticEntryProblem(http, entry));
+        await ledger.AttachJournalAsync(scope, c.Id, entry.Value!.Id, ct);
+
+        await http.RequestServices.GetRequiredService<IOutbox>().AddAsync(scope, "Receivables", "receivables.collection-recorded", 1, c.Id, new
+        {
+            collectionId = c.Id, creditAccountId = accountId, tenantCustomerId = done.TenantCustomerId, amount, allocated, advance = c.Advance, method = body.Method,
+        }, causationId: null, ct);
+        await Audit(http, scope, ActorOf(ctx, http), new AuditEntry("receivables.collection.recorded", "Collection", c.Id.ToString(), null, new
+        {
+            creditAccountId = accountId, amount, allocated, advance = c.Advance, method = body.Method, shiftId = shift?.Id, paymentId, invoices = c.Allocations.Count,
+        }), ct);
+        return CommandResult.Created(new
+        {
+            c.Id, amount = Money(c.Amount),
+            allocations = c.Allocations.Select(a => new { a.ChargeId, a.SaleId, amount = Money(a.Amount) }),
+            advanceCreated = Money(c.Advance), journalEntryId = entry.Value.Id, recordedAt = c.RecordedAt,
+        });
+    })
+    .RequirePermission(Permissions.ReceivablesCollect)
+    .AllowWhenReadOnly();   // TEN-004: taking money a customer owes is never refused because the store is read-only
+
 // ---------------- US-141: the customer's phone sign-in (CUS-001/002/002.1, TM-043) and the portal's first calls
 RouteGroupBuilder customerApi = app.MapGroup("/api/v1/c");
 IResult CustomerAuthOff(HttpContext http) =>
@@ -5880,6 +5987,8 @@ internal sealed record CountCreateInput(Guid? WarehouseId, string? Scope, Guid[]
 internal sealed record CountEntryInput(Guid? VariantId, string? Qty);
 internal sealed record CountEntriesInput(CountEntryInput?[]? Entries, string? ClientBatchId);
 internal sealed record VersionInput(int? ExpectedVersion);
+internal sealed record CollectionAllocationInput(Guid? ChargeId, string? Amount);
+internal sealed record CollectionInput(Guid? CreditAccountId, string? Amount, string? Method, string? ReferenceNo, Guid? ShiftId, CollectionAllocationInput[]? Allocations);
 internal sealed record CreditIdentityInput(string? Type, string? FullName, string? NationalId, string? EconomicCode);
 internal sealed record CreditAccountCreateInput(Guid? TenantCustomerId, CreditIdentityInput? CreditIdentity, string? CreditLimit, int? PaymentTermDays, bool? BlockOnOverdue, Guid? ApprovalId);
 internal sealed record CreditAccountUpdateInput(int? ExpectedVersion, string? CreditLimit, int? PaymentTermDays, string? Status, bool? BlockOnOverdue, Guid? ApprovalId, string? Reason);

@@ -604,8 +604,11 @@ INSERT INTO ar.receivable_entry (tenant_id, id, account_id, entry_type, amount, 
 SELECT t.expect_error('T40 charge open amount cannot exceed amount (DI-053)', '23514',
   $$INSERT INTO ar.receivable_entry (tenant_id, id, account_id, entry_type, amount, sign, due_date, open_amount, source_type, source_id)
     VALUES (core.current_tenant(), gen_random_uuid(), 'a0000000-0000-0000-0000-000000000401', 'Charge', 100, 1, '2026-12-22', 101, 'Sale', gen_random_uuid())$$);
-UPDATE ar.receivable_entry SET open_amount = 1000000 WHERE id = 'a0000000-0000-0000-0000-000000000402';
-SELECT t.ok('T41 allocation may decrease open amount', true);
+INSERT INTO ar.collection (tenant_id, id, account_id, amount, allocated, advance, method, recorded_by)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000403', 'a0000000-0000-0000-0000-000000000401', 1000000, 1000000, 0, 'Cash', gen_random_uuid());
+INSERT INTO ar.collection_allocation (tenant_id, collection_id, charge_id, amount)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000403', 'a0000000-0000-0000-0000-000000000402', 1000000);
+SELECT t.ok('T41 allocation may decrease open amount', (SELECT open_amount FROM ar.receivable_entry WHERE id = 'a0000000-0000-0000-0000-000000000402') = 1000000);
 SELECT t.expect_error('T42 open amount cannot increase back', 'RC001',
   $$UPDATE ar.receivable_entry SET open_amount = 2000000 WHERE id = 'a0000000-0000-0000-0000-000000000402'$$);
 SELECT t.expect_error('T43 receivable amount is immutable', 'RC001',
@@ -1183,6 +1186,38 @@ SELECT t.expect_error('T318 a closed account does not change', 'RC001',
   $$UPDATE ar.credit_account SET credit_limit = 1 WHERE id = 'a0000000-0000-0000-0000-000000000411'$$);
 SELECT set_config('app.tenant_id', :B, false);
 SELECT t.ok('T319 another store sees no credit account (RLS)', (SELECT count(*) FROM ar.credit_account WHERE id = 'a0000000-0000-0000-0000-000000000411') = 0);
+RESET ROLE;
+SELECT set_config('app.tenant_id', '', false);
+
+-- US-123 collections and their allocations (CRD-004, BR-084, AT-311)
+SET ROLE rc_app;
+SELECT set_config('app.tenant_id', :A, false);
+INSERT INTO ar.receivable_entry (tenant_id, id, account_id, entry_type, amount, sign, due_date, open_amount, source_type, source_id)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000421', 'a0000000-0000-0000-0000-000000000411', 'Charge', 2000000, 1, '2026-12-01', 2000000, 'Sale', gen_random_uuid());
+INSERT INTO ar.collection (tenant_id, id, account_id, amount, allocated, advance, method, recorded_by)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000431', 'a0000000-0000-0000-0000-000000000411', 2500000, 2000000, 500000, 'Cash', gen_random_uuid());
+INSERT INTO ar.collection_allocation (tenant_id, collection_id, charge_id, amount)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000431', 'a0000000-0000-0000-0000-000000000421', 2000000);
+INSERT INTO ar.receivable_entry (tenant_id, id, account_id, entry_type, amount, sign, source_type, source_id)
+  VALUES (:A, 'a0000000-0000-0000-0000-000000000422', 'a0000000-0000-0000-0000-000000000411', 'Collection', 2000000, -1, 'Collection', 'a0000000-0000-0000-0000-000000000431');
+SELECT t.ok('T320 an allocation takes its amount off the invoice', (SELECT open_amount FROM ar.receivable_entry WHERE id = 'a0000000-0000-0000-0000-000000000421') = 0);
+SELECT t.expect_error('T321 an invoice cannot be paid twice over', 'RC039',
+  $$INSERT INTO ar.collection_allocation (tenant_id, collection_id, charge_id, amount) VALUES (core.current_tenant(), 'a0000000-0000-0000-0000-000000000431', 'a0000000-0000-0000-0000-000000000421', 1)$$);
+SELECT t.expect_error('T322 an allocation is for an invoice of the same account', 'RC039',
+  $$INSERT INTO ar.collection (tenant_id, id, account_id, amount, allocated, advance, method, recorded_by)
+    VALUES (core.current_tenant(), 'a0000000-0000-0000-0000-000000000432', 'a0000000-0000-0000-0000-000000000401', 10, 10, 0, 'Cash', gen_random_uuid()),
+           (core.current_tenant(), 'a0000000-0000-0000-0000-000000000433', 'a0000000-0000-0000-0000-000000000411', 10, 10, 0, 'Cash', gen_random_uuid());
+    INSERT INTO ar.collection_allocation (tenant_id, collection_id, charge_id, amount) VALUES (core.current_tenant(), 'a0000000-0000-0000-0000-000000000433', 'a0000000-0000-0000-0000-000000000402', 10)$$);
+SELECT t.expect_error('T323 a collection splits exactly into allocated and advance', '23514',
+  $$INSERT INTO ar.collection (tenant_id, id, account_id, amount, allocated, advance, method, recorded_by)
+    VALUES (core.current_tenant(), gen_random_uuid(), 'a0000000-0000-0000-0000-000000000411', 100, 60, 30, 'Cash', gen_random_uuid())$$);
+SELECT t.expect_error('T324 allocations are append-only', 'RC001', $$UPDATE ar.collection_allocation SET amount = 1$$);
+UPDATE ar.collection SET journal_entry_id = gen_random_uuid() WHERE id = 'a0000000-0000-0000-0000-000000000431';
+SELECT t.expect_error('T325 the journal entry of a collection is attached once and nothing else changes', 'RC001',
+  $$UPDATE ar.collection SET journal_entry_id = gen_random_uuid() WHERE id = 'a0000000-0000-0000-0000-000000000431'$$);
+SELECT t.expect_error('T326 a collection is never deleted', '42501', $$DELETE FROM ar.collection$$);
+SELECT set_config('app.tenant_id', :B, false);
+SELECT t.ok('T327 another store sees no collection (RLS)', (SELECT count(*) FROM ar.collection) = 0);
 RESET ROLE;
 SELECT set_config('app.tenant_id', '', false);
 

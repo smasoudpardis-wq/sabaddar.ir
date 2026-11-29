@@ -158,6 +158,34 @@ public static class SaleRule
     }
 }
 
+/// <summary>
+/// D02 §5.8.1 «دریافت از مشتری» and «پیش‌دریافت/اضافه پرداخت» (CRD-004, BR-084): cash or the card in transit is debited with what came in; what
+/// paid invoices credits the trade receivables of the customer, what no invoice took credits the customer's advance. Version 1 (OQ-05).
+/// </summary>
+public static class CollectionRule
+{
+    public const int Version = 1;
+
+    public static PostingDraft For(Guid collectionId, string method, long allocated, long advance, Guid customerId, DateTimeOffset at)
+    {
+        if (allocated < 0 || advance < 0 || allocated + advance == 0)
+        {
+            throw new ArgumentException($"a collection ({allocated} + {advance}) must be positive");
+        }
+
+        string side = method switch
+        {
+            "Cash" => "CashOnHand",
+            "ExternalCardTerminal" => "CardInTransit",
+            _ => throw new ArgumentOutOfRangeException(nameof(method), method, "a collection comes in as cash or through a card terminal"),
+        };
+        var lines = new List<RoleLine> { new(side, allocated + advance, 0) };
+        if (allocated > 0) lines.Add(new RoleLine("TradeReceivables", 0, allocated, "Customer", customerId));
+        if (advance > 0) lines.Add(new RoleLine("CustomerAdvances", 0, advance, "Customer", customerId));
+        return new PostingDraft("Collection", collectionId, "collection", Version, at, "دریافت از مشتری", lines);
+    }
+}
+
 /// <summary>D02 §5.8.1 «بهای تمام‌شده فروش»: COGS debited and Inventory credited with Σ qty × WAC of the moment (INV-006). Version 1.</summary>
 public static class SaleCostRule
 {

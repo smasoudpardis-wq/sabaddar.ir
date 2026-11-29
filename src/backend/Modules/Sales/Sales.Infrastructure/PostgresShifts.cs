@@ -54,6 +54,9 @@ public sealed class PostgresShifts(IOutbox outbox) : IShifts
     public Task<ShiftView?> CurrentAsync(IUnitOfWorkScope scope, Guid registerId, CancellationToken cancellationToken) =>
         ReadOneAsync((PostgresUnitOfWorkScope)scope, "register_id = $1 AND status <> 'Closed'", registerId, cancellationToken);
 
+    public Task<ShiftView?> OpenOfAsync(IUnitOfWorkScope scope, Guid cashier, CancellationToken cancellationToken) =>
+        ReadOneAsync((PostgresUnitOfWorkScope)scope, "cashier_id = $1 AND status = 'Open' ORDER BY opened_at DESC LIMIT 1", cashier, cancellationToken);
+
     private static async Task<ShiftView?> ReadOneAsync(PostgresUnitOfWorkScope s, string where, Guid arg, CancellationToken cancellationToken)
     {
         await using NpgsqlCommand cmd = s.Command($"SELECT {Columns} FROM sales.shift WHERE {where}");

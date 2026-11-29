@@ -89,4 +89,105 @@ public sealed class PostgresCreditLedger : ICreditLedger
         await using NpgsqlDataReader r = await cmd.ExecuteReaderAsync(cancellationToken);
         return await r.ReadAsync(cancellationToken) ? new SaleCredit(r.GetInt64(0), DateOnly.FromDateTime(r.GetDateTime(1))) : null;
     }
+
+    public async Task<CollectResult> CollectAsync(IUnitOfWorkScope scope, Guid accountId, long amount, string method, string? referenceNo, Guid? shiftId, Guid? paymentId,
+        IReadOnlyList<ManualAllocation>? manual, Guid by, CancellationToken cancellationToken)
+    {
+        var s = (PostgresUnitOfWorkScope)scope;
+        Guid customer;
+        string status;
+        await using (NpgsqlCommand lck = s.Command("SELECT tenant_customer_id, status FROM ar.credit_account WHERE id = $1 FOR UPDATE"))
+        {
+            lck.Parameters.Add(new NpgsqlParameter { Value = accountId });
+            await using NpgsqlDataReader r = await lck.ExecuteReaderAsync(cancellationToken);
+            if (!await r.ReadAsync(cancellationToken)) return new CollectResult(CollectOutcome.NoAccount);
+            (customer, status) = (r.GetGuid(0), r.GetString(1));
+        }
+
+        if (status == "Closed") return new CollectResult(CollectOutcome.Closed, null, customer);
+
+        // the open invoices are locked too: two receipts at once never take the same rial off one invoice
+        var open = new List<OpenCharge>();
+        await using (NpgsqlCommand cmd = s.Command(
+                         "SELECT id, CASE WHEN source_type = 'Sale' THEN source_id END, due_date, recorded_at, open_amount FROM ar.receivable_entry " +
+                         "WHERE account_id = $1 AND entry_type = 'Charge' AND open_amount > 0 ORDER BY due_date, recorded_at, id FOR UPDATE"))
+        {
+            cmd.Parameters.Add(new NpgsqlParameter { Value = accountId });
+            await using NpgsqlDataReader r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                open.Add(new OpenCharge(r.GetGuid(0), r.IsDBNull(1) ? null : r.GetGuid(1), DateOnly.FromDateTime(r.GetDateTime(2)), new DateTimeOffset(r.GetDateTime(3).ToUniversalTime()), r.GetInt64(4)));
+            }
+        }
+
+        IReadOnlyList<Allocation> allocations;
+        long advance;
+        if (manual is { Count: > 0 })
+        {
+            if (CreditRules.Manual(open, manual, amount, out allocations, out advance) is not null) return new CollectResult(CollectOutcome.BadAllocation, null, customer);
+        }
+        else
+        {
+            (allocations, advance) = CreditRules.Fifo(open, amount);
+        }
+
+        long allocated = amount - advance;
+        Guid id = Guid.CreateVersion7();
+        DateTimeOffset at;
+        await using (NpgsqlCommand ins = s.Command(
+                         "INSERT INTO ar.collection (tenant_id, id, account_id, amount, allocated, advance, method, reference_no, shift_id, payment_id, recorded_by) " +
+                         "VALUES (core.current_tenant(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING recorded_at"))
+        {
+            ins.Parameters.Add(new NpgsqlParameter { Value = id });
+            ins.Parameters.Add(new NpgsqlParameter { Value = accountId });
+            ins.Parameters.Add(new NpgsqlParameter { Value = amount });
+            ins.Parameters.Add(new NpgsqlParameter { Value = allocated });
+            ins.Parameters.Add(new NpgsqlParameter { Value = advance });
+            ins.Parameters.Add(new NpgsqlParameter { Value = method });
+            ins.Parameters.Add(new NpgsqlParameter { Value = (object?)referenceNo ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
+            ins.Parameters.Add(new NpgsqlParameter { Value = (object?)shiftId ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Uuid });
+            ins.Parameters.Add(new NpgsqlParameter { Value = (object?)paymentId ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Uuid });
+            ins.Parameters.Add(new NpgsqlParameter { Value = by });
+            at = new DateTimeOffset(((DateTime)(await ins.ExecuteScalarAsync(cancellationToken))!).ToUniversalTime());
+        }
+
+        foreach (Allocation a in allocations)
+        {
+            await using NpgsqlCommand al = s.Command("INSERT INTO ar.collection_allocation (tenant_id, collection_id, charge_id, amount) VALUES (core.current_tenant(), $1, $2, $3)");
+            al.Parameters.Add(new NpgsqlParameter { Value = id });
+            al.Parameters.Add(new NpgsqlParameter { Value = a.ChargeId });
+            al.Parameters.Add(new NpgsqlParameter { Value = a.Amount });
+            await al.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (allocated > 0)
+        {
+            await using NpgsqlCommand entry = s.Command(
+                "INSERT INTO ar.receivable_entry (tenant_id, id, account_id, entry_type, amount, sign, source_type, source_id) " +
+                "VALUES (core.current_tenant(), $1, $2, 'Collection', $3, -1, 'Collection', $4)");
+            entry.Parameters.Add(new NpgsqlParameter { Value = Guid.CreateVersion7() });
+            entry.Parameters.Add(new NpgsqlParameter { Value = accountId });
+            entry.Parameters.Add(new NpgsqlParameter { Value = allocated });
+            entry.Parameters.Add(new NpgsqlParameter { Value = id });
+            await entry.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (NpgsqlCommand upd = s.Command("UPDATE ar.credit_account SET outstanding = outstanding - $2, advance = advance + $3, version = version + 1 WHERE id = $1"))
+        {
+            upd.Parameters.Add(new NpgsqlParameter { Value = accountId });
+            upd.Parameters.Add(new NpgsqlParameter { Value = allocated });
+            upd.Parameters.Add(new NpgsqlParameter { Value = advance });
+            await upd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return new CollectResult(CollectOutcome.Done, new CollectionView(id, amount, allocations, advance, at), customer);
+    }
+
+    public async Task AttachJournalAsync(IUnitOfWorkScope scope, Guid collectionId, Guid journalEntryId, CancellationToken cancellationToken)
+    {
+        await using NpgsqlCommand cmd = ((PostgresUnitOfWorkScope)scope).Command("UPDATE ar.collection SET journal_entry_id = $2 WHERE id = $1");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = collectionId });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = journalEntryId });
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
 }
