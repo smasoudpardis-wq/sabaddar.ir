@@ -94,13 +94,14 @@ public sealed class PostgresNotifications : INotifications
 /// outcome: Sent; Retrying after the backoff; DeadLettered after the fifth attempt; Undeliverable on a permanent error.
 /// A message left in Sending (worker died mid-send) is retried after 10 minutes. Channels not configured (X-03) are left queued.
 /// </summary>
-public sealed partial class NotificationDispatcher(IUnitOfWork unitOfWork, IEnumerable<INotificationChannel> channels, ILogger<NotificationDispatcher> logger)
+public sealed partial class NotificationDispatcher(IUnitOfWork unitOfWork, IEnumerable<INotificationChannel> channels, ILogger<NotificationDispatcher> logger,
+    IConsentGate? consent = null)
 {
     public static readonly Meter Meter = new("RetailCloud.Notifications");
     private static readonly Counter<long> Outcomes = Meter.CreateCounter<long>("rc_notification_attempts_total");
     private readonly Dictionary<string, INotificationChannel> _channels = channels.ToDictionary(c => c.Channel, StringComparer.Ordinal);
 
-    private sealed record Claim(Guid Id, string Channel, int AttemptNo, string Key, string RecipientRef, string Text);
+    private sealed record Claim(Guid Id, string Channel, int AttemptNo, string Key, string RecipientRef, string Text, string Purpose);
 
     public async Task<int> RunOnceAsync(CancellationToken cancellationToken, IReadOnlySet<Guid>? onlyTenants = null)
     {
@@ -127,8 +128,12 @@ public sealed partial class NotificationDispatcher(IUnitOfWork unitOfWork, IEnum
                 ChannelResult result;
                 try
                 {
-                    result = await _channels[claim.Channel].SendAsync(
-                        new OutgoingMessage(tenant, claim.Id, claim.Channel, claim.Key, claim.RecipientRef, claim.Text), cancellationToken);
+                    // DI-065: consent is looked at now, at the last moment before the provider is called
+                    bool allowed = consent is null || await unitOfWork.ExecuteAsync(context, (s, ct) => consent.AllowsAsync(s, claim.RecipientRef, claim.Purpose, claim.Channel, ct), cancellationToken);
+                    result = allowed
+                        ? await _channels[claim.Channel].SendAsync(
+                            new OutgoingMessage(tenant, claim.Id, claim.Channel, claim.Key, claim.RecipientRef, claim.Text), cancellationToken)
+                        : new ChannelResult(ChannelOutcome.Permanent, Error: "consent-withdrawn");
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -159,9 +164,9 @@ public sealed partial class NotificationDispatcher(IUnitOfWork unitOfWork, IEnum
             await stale.ExecuteNonQueryAsync(ct);
         }
 
-        var due = new List<(Guid Id, string Channel, int Attempts, string Recipient, string Code, int Version, string Payload)>();
+        var due = new List<(Guid Id, string Channel, int Attempts, string Recipient, string Code, int Version, string Payload, string Purpose)>();
         await using (NpgsqlCommand cmd = s.Command(
-                         "SELECT id, channel, attempts, recipient_ref, template_code, template_version, payload::text FROM notif.notification " +
+                         "SELECT id, channel, attempts, recipient_ref, template_code, template_version, payload::text, purpose FROM notif.notification " +
                          "WHERE status IN ('Queued','Retrying') AND next_attempt_at <= now() AND channel = ANY($1) " +
                          "ORDER BY next_attempt_at LIMIT 20 FOR UPDATE SKIP LOCKED"))
         {
@@ -169,7 +174,7 @@ public sealed partial class NotificationDispatcher(IUnitOfWork unitOfWork, IEnum
             await using NpgsqlDataReader r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
             {
-                due.Add((r.GetGuid(0), r.GetString(1), r.GetInt32(2), r.GetString(3), r.GetString(4), r.GetInt32(5), r.GetString(6)));
+                due.Add((r.GetGuid(0), r.GetString(1), r.GetInt32(2), r.GetString(3), r.GetString(4), r.GetInt32(5), r.GetString(6), r.GetString(7)));
             }
         }
 
@@ -194,7 +199,7 @@ public sealed partial class NotificationDispatcher(IUnitOfWork unitOfWork, IEnum
             await Exec(s, "UPDATE notif.notification SET status = 'Sending', attempts = $2 WHERE id = $1", ct, n.Id, attempt);
             await Exec(s, "INSERT INTO notif.notification_attempt (tenant_id, notification_id, attempt_no, idempotency_key) VALUES (core.current_tenant(), $1, $2, $3)",
                 ct, n.Id, attempt, key);
-            claims.Add(new Claim(n.Id, n.Channel, attempt, key, n.Recipient, text ?? ""));
+            claims.Add(new Claim(n.Id, n.Channel, attempt, key, n.Recipient, text ?? "", n.Purpose));
         }
 
         return claims;

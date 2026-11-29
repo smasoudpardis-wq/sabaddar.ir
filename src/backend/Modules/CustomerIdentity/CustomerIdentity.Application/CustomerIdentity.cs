@@ -319,3 +319,13 @@ public interface IStoreMembers
     /// <summary>Marks the request of the current store accepted; false when it is not the customer's, expired or already accepted.</summary>
     Task<bool> AcceptJoinRequestAsync(IUnitOfWorkScope scope, Guid requestId, Guid customerId, DateTimeOffset now, CancellationToken cancellationToken);
 }
+
+/// <summary>DI-065 for the host: may this customer be messaged by this store, for this purpose, on this channel, right now?</summary>
+public interface IConsentCheck
+{
+    /// <summary>
+    /// A customer with no membership in the store (a guest who proved their number for one invoice) is allowed; an active member only with the newest
+    /// consent of that purpose and channel granted; a member who left never.
+    /// </summary>
+    Task<bool> AllowsAsync(IUnitOfWorkScope tenantScope, Guid globalCustomerId, string purpose, string channel, CancellationToken cancellationToken);
+}

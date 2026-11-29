@@ -193,3 +193,36 @@ public sealed class PostgresMemberships : IMemberships
         await cmd.ExecuteNonQueryAsync(ct);
     }
 }
+
+/// <summary>DI-065 on cid.tenant_customer_membership and the append-only cid.consent_record (current tenant only).</summary>
+public sealed class PostgresConsentCheck : IConsentCheck
+{
+    public async Task<bool> AllowsAsync(IUnitOfWorkScope tenantScope, Guid globalCustomerId, string purpose, string channel, CancellationToken cancellationToken)
+    {
+        var s = (PostgresUnitOfWorkScope)tenantScope;
+        Guid membership;
+        await using (NpgsqlCommand m = s.Command("SELECT id, status FROM cid.tenant_customer_membership WHERE global_customer_id = $1"))
+        {
+            m.Parameters.Add(new NpgsqlParameter { Value = globalCustomerId });
+            await using NpgsqlDataReader r = await m.ExecuteReaderAsync(cancellationToken);
+            if (!await r.ReadAsync(cancellationToken))
+            {
+                return true;   // no membership here: a guest
+            }
+
+            if (r.GetString(1) != "Active")
+            {
+                return false;   // left: everything was withdrawn
+            }
+
+            membership = r.GetGuid(0);
+        }
+
+        await using NpgsqlCommand c = s.Command(
+            "SELECT granted FROM cid.consent_record WHERE membership_id = $1 AND purpose = $2 AND channel = $3 ORDER BY recorded_at DESC, id DESC LIMIT 1");
+        c.Parameters.Add(new NpgsqlParameter { Value = membership });
+        c.Parameters.Add(new NpgsqlParameter { Value = purpose == "Receipt" || purpose == "DueReminder" ? "Operational" : purpose });
+        c.Parameters.Add(new NpgsqlParameter { Value = channel });
+        return await c.ExecuteScalarAsync(cancellationToken) is true;
+    }
+}

@@ -39,6 +39,15 @@ public interface INotificationChannel
 /// <summary>NOT-006: what a store sees of a delivery: the status of each message of a source, never the recipient's address or the text.</summary>
 public sealed record NotificationStatusView(Guid Id, string Purpose, string Channel, string Status, int Attempts, string? LastError, DateTimeOffset UpdatedAt);
 
+/// <summary>
+/// DI-065: consent is checked when a message is about to go out, not only when it was queued: a customer who withdrew meanwhile gets nothing.
+/// The recipient reference is the only thing the notification knows; what it means is decided by the host that composes the modules.
+/// </summary>
+public interface IConsentGate
+{
+    Task<bool> AllowsAsync(IUnitOfWorkScope tenantScope, string recipientRef, string purpose, string channel, CancellationToken cancellationToken);
+}
+
 public interface INotifications
 {
     /// <summary>The messages queued for one source (e.g. a sale), oldest first.</summary>

@@ -27,6 +27,15 @@ builder.Services.AddSingleton<IIntegrationEventConsumer, RetailCloud.Inventory.I
 builder.Services.AddSingleton<IIntegrationEventConsumer, RetailCloud.Accounting.Infrastructure.TenantAccountingSetupConsumer>();
 builder.Services.AddSingleton<RetailCloud.Accounting.Application.IJournals, RetailCloud.Accounting.Infrastructure.PostgresJournals>();
 builder.Services.AddSingleton<IIntegrationEventConsumer, RetailCloud.Accounting.Infrastructure.ShiftCashVarianceConsumer>();   // ACC-004, UC-06
+// US-144 / DI-065: the customer's verified contact and consent are read by the Workers only when a message is about to go out.
+if (builder.Configuration["CustomerIdentity:EncryptionKey"] is { Length: >= 44 } encKey && builder.Configuration["CustomerIdentity:IndexKey"] is { Length: >= 44 } idxKey)
+{
+    builder.Services.AddSingleton<RetailCloud.CustomerIdentity.Application.IContactProtector>(RetailCloud.CustomerIdentity.Infrastructure.AesContactProtector.FromBase64(encKey, idxKey));
+    builder.Services.AddSingleton<RetailCloud.CustomerIdentity.Application.ICustomerLinks, RetailCloud.CustomerIdentity.Infrastructure.PostgresCustomerLinks>();
+    builder.Services.AddSingleton<RetailCloud.CustomerIdentity.Application.IConsentCheck, RetailCloud.CustomerIdentity.Infrastructure.PostgresConsentCheck>();
+    builder.Services.AddSingleton<RetailCloud.Notifications.Application.IConsentGate, RetailCloud.Workers.ConsentGate>();
+}
+
 builder.Services.AddSingleton<RetailCloud.Notifications.Infrastructure.NotificationDispatcher>();
 if (builder.Configuration.GetValue<bool>("Notifications:DevChannel"))
 {
@@ -38,19 +47,10 @@ else if (builder.Configuration["Notifications:Sms:BaseUrl"] is { Length: > 0 } s
     // US-152: the provider's service line (X-03 supplies the contract); the key comes from the environment, never from the repository
     var sms = new RetailCloud.Notifications.Infrastructure.SmsProviderOptions(smsUrl, builder.Configuration["Notifications:Sms:ApiKey"] ?? "",
         builder.Configuration["Notifications:Sms:SenderLine"] ?? "");
-    // US-144: a recipient is a reference; the number is read from the verified contact only when sending (DI-064). Without the customer keys
-    // there is no way to read it, so every message ends Undeliverable honestly.
-    if (builder.Configuration["CustomerIdentity:EncryptionKey"] is { Length: >= 44 } encKey && builder.Configuration["CustomerIdentity:IndexKey"] is { Length: >= 44 } idxKey)
-    {
-        builder.Services.AddSingleton<RetailCloud.CustomerIdentity.Application.IContactProtector>(RetailCloud.CustomerIdentity.Infrastructure.AesContactProtector.FromBase64(encKey, idxKey));
-        builder.Services.AddSingleton<RetailCloud.CustomerIdentity.Application.ICustomerLinks, RetailCloud.CustomerIdentity.Infrastructure.PostgresCustomerLinks>();
-        builder.Services.AddSingleton<RetailCloud.Notifications.Application.IRecipientAddressResolver, RetailCloud.Workers.GlobalCustomerResolver>();
-    }
-    else
-    {
-        builder.Services.AddSingleton<RetailCloud.Notifications.Application.IRecipientAddressResolver, RetailCloud.Notifications.Infrastructure.NoAddressResolver>();
-    }
-
+    builder.Services.AddSingleton<RetailCloud.Notifications.Application.IRecipientAddressResolver>(sp =>
+        sp.GetService<RetailCloud.CustomerIdentity.Application.ICustomerLinks>() is { } links
+            ? new RetailCloud.Workers.GlobalCustomerResolver(sp.GetRequiredService<RetailCloud.BuildingBlocks.Application.IUnitOfWork>(), links)   // US-144: the number is read from the verified contact only when sending (DI-064)
+            : new RetailCloud.Notifications.Infrastructure.NoAddressResolver());   // without the customer keys no number can be read: every message ends Undeliverable, honestly
     builder.Services.AddSingleton<RetailCloud.Notifications.Application.INotificationChannel>(sp => new RetailCloud.Notifications.Infrastructure.HttpSmsChannel(
         new HttpClient { Timeout = TimeSpan.FromSeconds(10) }, sms, sp.GetRequiredService<RetailCloud.Notifications.Application.IRecipientAddressResolver>()));
 }

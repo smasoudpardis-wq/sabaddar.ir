@@ -85,4 +85,60 @@ public sealed class ReceiptSmsTests
         });
         Assert.Equal(("Sent", "Undeliverable"), (a, b));   // a reference with no number is ended honestly, not retried for hours
     }
+
+    [DbFact]
+    public async Task AT223_DI065_consent_is_checked_when_the_message_is_about_to_go_out_not_only_when_it_was_queued()
+    {
+        await using var app = NpgsqlDataSource.Create(App);
+        var appUow = new PostgresUnitOfWork(app);
+        var customers = new PostgresCustomers(Protector);
+        async Task<Guid> Customer() => (await appUow.ExecuteWithoutTenantAsync(null, (s, ct) => customers.FindOrCreateAsync(s, "+9891" + Random.Shared.Next(10_000_000, 99_999_999), DateTimeOffset.UtcNow, ct))).Id;
+        Guid granted = await Customer(), withdrawn = await Customer(), left = await Customer(), guest = await Customer();
+        Guid tenant = Guid.CreateVersion7();
+        var ctx = new FixedTenantContext(new TenantId(tenant));
+        var memberships = new PostgresMemberships();
+        var yes = new[] { new ConsentChoice("Operational", "Sms", true) };
+        var ids = await appUow.ExecuteAsync(ctx, async (s, ct) =>
+        {
+            await using (NpgsqlCommand c = ((PostgresUnitOfWorkScope)s).Command("INSERT INTO platform.tenant (id, legal_name, industry_code) VALUES ($1, 'رضایت', 'general')"))
+            {
+                c.Parameters.Add(new NpgsqlParameter { Value = tenant });
+                await c.ExecuteNonQueryAsync(ct);
+            }
+
+            var a = await memberships.JoinAsync(s, granted, "StoreQr", yes, "1", DateTimeOffset.UtcNow, ct);
+            var b = await memberships.JoinAsync(s, withdrawn, "StoreQr", yes, "1", DateTimeOffset.UtcNow, ct);
+            var d = await memberships.JoinAsync(s, left, "StoreQr", yes, "1", DateTimeOffset.UtcNow, ct);
+            var n = new PostgresNotifications();
+            var payload = new Dictionary<string, string> { ["storeName"] = "فروشگاه", ["amount"] = "1,000", ["link"] = "https://r.example/r/abc" };
+            async Task<Guid> Queue(Guid customer) => await n.EnqueueAsync(s, new NotificationRequest("Receipt", "Sms", "gc:" + customer.ToString("N"), "receipt", 1, payload, "sale", Guid.NewGuid()), ct);
+            Guid qGranted = await Queue(granted), qWithdrawn = await Queue(withdrawn), qLeft = await Queue(left), qGuest = await Queue(guest);
+            // after queueing: one customer takes the consent back, another leaves the store
+            await memberships.UpdateConsentsAsync(s, b.Membership.MembershipId, withdrawn, [new ConsentChoice("Operational", "Sms", false)], "2", "Portal", DateTimeOffset.UtcNow.AddSeconds(1), ct);
+            await memberships.LeaveAsync(s, d.Membership.MembershipId, left, DateTimeOffset.UtcNow.AddSeconds(1), ct);
+            return (qGranted, qWithdrawn, qLeft, qGuest);
+        });
+
+        await using var worker = NpgsqlDataSource.Create(Worker);
+        var workerUow = new PostgresUnitOfWork(worker);
+        var provider = new Provider();
+        var channel = new HttpSmsChannel(new HttpClient(provider), new SmsProviderOptions("https://sms.example/api", "k", "3000"), new GlobalCustomerResolver(workerUow, new PostgresCustomerLinks(Protector)));
+        var gate = new ConsentGate(new PostgresConsentCheck());
+        await new NotificationDispatcher(workerUow, [channel], NullLogger<NotificationDispatcher>.Instance, gate).RunOnceAsync(CancellationToken.None, new HashSet<Guid> { tenant });
+
+        Assert.Equal(2, provider.Bodies.Count);   // the member who still consents and the guest; nobody else reached the provider
+        string[] status = await workerUow.ExecuteAsync<string[]>(ctx, async (s, ct) =>
+        {
+            var list = new List<string>();
+            foreach (Guid id in new[] { ids.qGranted, ids.qWithdrawn, ids.qLeft, ids.qGuest })
+            {
+                await using NpgsqlCommand c = ((PostgresUnitOfWorkScope)s).Command("SELECT status || ':' || coalesce(last_error, '') FROM notif.notification WHERE id = $1");
+                c.Parameters.Add(new NpgsqlParameter { Value = id });
+                list.Add((string)(await c.ExecuteScalarAsync(ct))!);
+            }
+
+            return [.. list];
+        });
+        Assert.Equal(["Sent:", "Undeliverable:consent-withdrawn", "Undeliverable:consent-withdrawn", "Sent:"], status);
+    }
 }
