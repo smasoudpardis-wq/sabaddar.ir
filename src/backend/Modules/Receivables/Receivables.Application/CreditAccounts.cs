@@ -124,6 +124,9 @@ public interface ICreditLedger
     /// <summary>CRD-009: what the customer sees of their own account in this store: what is owed, what is late, the next due date and the open invoices; null without an account.</summary>
     Task<CreditSummary?> SummaryAsync(IUnitOfWorkScope scope, Guid tenantCustomerId, DateOnly today, CancellationToken cancellationToken);
 
+    /// <summary>What the member owes this store on credit (alias-aware); 0 without an account. Used before an account is erased (US-147).</summary>
+    Task<long> OwedAsync(IUnitOfWorkScope scope, Guid tenantCustomerId, CancellationToken cancellationToken);
+
     /// <summary>The entry that posted the collection, attached once.</summary>
     Task AttachJournalAsync(IUnitOfWorkScope scope, Guid collectionId, Guid journalEntryId, CancellationToken cancellationToken);
 

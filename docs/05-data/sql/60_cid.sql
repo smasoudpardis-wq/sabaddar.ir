@@ -155,8 +155,32 @@ CREATE TABLE cid.membership_alias (
 );
 CALL core.enable_tenant_rls('cid.membership_alias');
 CREATE INDEX ix_membership_alias_new ON cid.membership_alias (tenant_id, new_membership_id);
+
+-- US-147 / NFR-PRIV-003: a customer asks for their account to be erased. It waits 30 days (they may sign in and cancel), then the identity is
+-- anonymised and every membership ended; the stores' invoices stay (they hold only the membership id, never the person's data). Global table.
+CREATE TABLE cid.erasure_request (
+  id                 uuid PRIMARY KEY,
+  global_customer_id uuid NOT NULL REFERENCES cid.global_customer(id),
+  requested_at       timestamptz NOT NULL DEFAULT now(),
+  due_at             timestamptz NOT NULL,
+  status             text NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending','Cancelled','Done','Blocked')),
+  finished_at        timestamptz,
+  note               text,
+  CHECK (due_at >= requested_at + interval '30 days'),
+  CHECK ((status = 'Pending') = (finished_at IS NULL))
+);
+CREATE UNIQUE INDEX ux_erasure_open ON cid.erasure_request (global_customer_id) WHERE status = 'Pending';
+CREATE INDEX ix_erasure_due ON cid.erasure_request (due_at) WHERE status = 'Pending';
 GRANT SELECT, INSERT ON cid.customer_merge, cid.membership_alias TO rc_app;
 GRANT SELECT ON cid.customer_merge, cid.membership_alias TO rc_worker;
+GRANT SELECT, INSERT ON cid.erasure_request TO rc_app;
+GRANT UPDATE (status, finished_at, note) ON cid.erasure_request TO rc_app, rc_worker;
+-- the nightly erasure: only what anonymising touches, nothing else of the customer rows
+GRANT UPDATE (status) ON cid.global_customer TO rc_worker;
+GRANT UPDATE (value_enc, lookup_hash, status) ON cid.verified_contact TO rc_worker;
+GRANT UPDATE (retired_at) ON cid.public_code_registry TO rc_worker;
+GRANT UPDATE (status) ON cid.tenant_customer_membership TO rc_worker;
+GRANT INSERT ON cid.consent_record TO rc_worker;   -- ending a membership withdraws its consents
 
 GRANT USAGE ON SCHEMA cid TO rc_app, rc_worker;
 GRANT SELECT, INSERT, UPDATE ON cid.global_customer, cid.public_code_registry, cid.verified_contact,
@@ -189,7 +213,7 @@ GRANT CREATE ON SCHEMA cid TO rc_tenant_directory;  -- a new owner needs CREATE 
 ALTER FUNCTION cid.my_memberships(uuid) OWNER TO rc_tenant_directory;
 REVOKE CREATE ON SCHEMA cid FROM rc_tenant_directory;
 REVOKE ALL ON FUNCTION cid.my_memberships(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION cid.my_memberships(uuid) TO rc_app;
+GRANT EXECUTE ON FUNCTION cid.my_memberships(uuid) TO rc_app, rc_worker;
 
 -- US-143: a join request is accepted by the customer in the portal, who has no tenant context: this narrow function (tenant directory;
 -- fitness rule 5) returns the store a pending request of THIS customer belongs to.

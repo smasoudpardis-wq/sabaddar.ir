@@ -2360,6 +2360,28 @@
   "idempotent": false
  },
  {
+  "operationId": "portalGetDeletion",
+  "method": "GET",
+  "path": "/c/account/deletion",
+  "permission": null,
+  "allowedWhenReadOnly": false,
+  "scope": null,
+  "pathParams": [],
+  "bodyProps": null,
+  "idempotent": false
+ },
+ {
+  "operationId": "portalCancelDeletion",
+  "method": "DELETE",
+  "path": "/c/account/deletion",
+  "permission": null,
+  "allowedWhenReadOnly": false,
+  "scope": null,
+  "pathParams": [],
+  "bodyProps": null,
+  "idempotent": false
+ },
+ {
   "operationId": "getPublicReceipt",
   "method": "GET",
   "path": "/r/{token}",

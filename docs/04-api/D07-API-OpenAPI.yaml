@@ -7982,11 +7982,15 @@ paths:
       operationId: portalExportMyData
       tags:
       - Portal
-      summary: Export داده من
+      summary: 'Export داده من (JSON: هویت، فروشگاه‌ها، رضایت‌ها، مانده و فاکتورها)'
       security: *id005
       responses:
-        '202':
-          description: OK
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerDataExport'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -8009,11 +8013,53 @@ paths:
       operationId: portalRequestDeletion
       tags:
       - Portal
-      summary: درخواست حذف حساب (ناشناس‌سازی پس از ۳۰ روز)
+      summary: درخواست حذف حساب (ناشناس‌سازی پس از ۳۰ روز؛ تا آن زمان قابل لغو)
+      description: '`409 outstanding-credit` while money is owed to any store.'
       security: *id005
       responses:
         '202':
-          description: OK
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          description: Unexpected error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-idempotent: false
+      x-requirements:
+      - NFR-PRIV-003
+      - BR-087
+      x-audited: true
+    get:
+      operationId: portalGetDeletion
+      tags:
+      - Portal
+      summary: وضعیت درخواست حذف باز (۴۰۴ اگر نیست)
+      security: *id005
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionRequest'
+          headers:
+            ETag:
+              schema:
+                type: string
+              description: Weak ETag of version
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -8029,7 +8075,30 @@ paths:
       x-idempotent: false
       x-requirements:
       - NFR-PRIV-003
-      - BR-087
+    delete:
+      operationId: portalCancelDeletion
+      tags:
+      - Portal
+      summary: لغو درخواست حذف
+      security: *id005
+      responses:
+        '204':
+          description: No content
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          description: Unexpected error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-idempotent: false
+      x-requirements:
+      - NFR-PRIV-003
       x-audited: true
   /r/{token}:
     get:
@@ -11260,6 +11329,94 @@ components:
       - nextDueDate
       - advance
       - openCharges
+    CustomerDataExport:
+      type: object
+      additionalProperties: false
+      properties:
+        exportedAt:
+          type: string
+          format: date-time
+        publicCode:
+          type: string
+        maskedPhone:
+          type: string
+        stores:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              storeName:
+                type: string
+              joinedAt:
+                type: string
+                format: date-time
+              creditOwed:
+                $ref: '#/components/schemas/Money'
+              consents:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    purpose:
+                      type: string
+                    channel:
+                      type: string
+                    granted:
+                      type: boolean
+                    updatedAt:
+                      type: string
+                      format: date-time
+                    policyVersion:
+                      type: string
+                  required:
+                  - purpose
+                  - channel
+                  - granted
+                  - updatedAt
+                  - policyVersion
+              invoices:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    invoiceNo:
+                      type: string
+                    finalizedAt:
+                      type: string
+                      format: date-time
+                    total:
+                      $ref: '#/components/schemas/Money'
+                  required:
+                  - invoiceNo
+                  - finalizedAt
+                  - total
+            required:
+            - storeName
+            - joinedAt
+            - creditOwed
+            - consents
+            - invoices
+        deletion:
+          type: object
+          additionalProperties: false
+          properties:
+            requestedAt:
+              type: string
+              format: date-time
+            executeAfter:
+              type: string
+              format: date-time
+          required:
+          - requestedAt
+          - executeAfter
+      required:
+      - exportedAt
+      - publicCode
+      - maskedPhone
+      - stores
     CustomerMe:
       type: object
       additionalProperties: false
@@ -11333,6 +11490,28 @@ components:
       - total
       - finalizedAt
       - receiptUrl
+    DeletionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        requestId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - Pending
+        requestedAt:
+          type: string
+          format: date-time
+        executeAfter:
+          type: string
+          format: date-time
+      required:
+      - requestId
+      - status
+      - requestedAt
+      - executeAfter
     DeliveryRequest:
       type: object
       additionalProperties: false

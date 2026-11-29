@@ -62,6 +62,7 @@ builder.Services.AddSingleton<IRetention, RetailCloud.Platform.Infrastructure.Po
         builder.Services.AddSingleton<ICustomerLinks, RetailCloud.CustomerIdentity.Infrastructure.PostgresCustomerLinks>();
         builder.Services.AddSingleton<IStoreMembers, RetailCloud.CustomerIdentity.Infrastructure.PostgresStoreMembers>();
         builder.Services.AddSingleton<ICustomerMerges, RetailCloud.CustomerIdentity.Infrastructure.PostgresCustomerMerges>();
+        builder.Services.AddSingleton<ICustomerErasures, RetailCloud.CustomerIdentity.Infrastructure.PostgresCustomerErasures>();
         if (builder.Configuration["Notifications:Sms:BaseUrl"] is { Length: > 0 } smsUrl)
         {
             builder.Services.AddSingleton<IOtpSender>(_ => new RetailCloud.Api.SmsOtpSender(
@@ -1390,6 +1391,81 @@ customerApi.MapGet("/memberships/{membershipId:guid}/receipts/{saleId:guid}", as
             ReceiptSnapshot snap = (await sales.ReceiptSnapshotAsync(s, sale.Id, c))!;
             return Results.Ok(await SaleReceiptJson(s, http, mine.TenantId, sale, snap, c));
         }, ct);
+    })
+    .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy);
+
+// ---------------- US-147 / NFR-PRIV-003: the customer's own data, and the right to be erased. The export is the person's identity (number masked),
+// every store they belong to with what they agreed to, what they owe and their invoices. Erasing waits 30 days (they may cancel by signing in) and is
+// refused while anything is owed: the nightly job anonymises the identity and ends the memberships; the stores' invoices stay (BR-087).
+customerApi.MapPost("/data-export", async (IUnitOfWork uow, ISales sales, ICreditLedger ledger, HttpContext http, CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<IMemberships>() is not { } memberships || http.RequestServices.GetService<ICustomers>() is not { } customers) return CustomerAuthOff(http);
+        if (!Guid.TryParse(http.User.FindFirst("sub")?.Value, out Guid customerId)) return Problems.Create(http, StatusCodes.Status401Unauthorized, "invalid-token", "Not signed in");
+        CustomerView? me = await uow.ExecuteWithoutTenantAsync(null, (s, c) => customers.GetAsync(s, customerId, c), ct);
+        if (me is null) return Problems.Create(http, StatusCodes.Status401Unauthorized, "invalid-token", "Not signed in");
+        ErasureView? erasure = await uow.ExecuteWithoutTenantAsync(null, (s, c) => http.RequestServices.GetRequiredService<ICustomerErasures>().OpenAsync(s, customerId, c), ct);
+        IReadOnlyList<MembershipRef> mine = await uow.ExecuteWithoutTenantAsync(null, (s, c) => memberships.ListAsync(s, customerId, c), ct);
+        var stores = new List<object>();
+        foreach (MembershipRef m in mine)
+        {
+            stores.Add(await uow.ExecuteAsync(new FixedTenantContext(new TenantId(m.TenantId)), async (s, c) =>
+            {
+                MembershipView? v = await memberships.GetAsync(s, m.MembershipId, customerId, c);
+                IReadOnlyList<CustomerSale> invoices = await sales.ForCustomerAsync(s, m.MembershipId, 5000, c);
+                long owed = await ledger.OwedAsync(s, m.MembershipId, c);
+                await Audit(http, s, CustomerActor(http), new AuditEntry("customers.data.exported", "Membership", m.MembershipId.ToString(), "NFR-PRIV-003"), c);
+                return (object)new
+                {
+                    storeName = m.StoreName, joinedAt = m.JoinedAt,
+                    consents = (v?.Consents ?? []).Select(x => new { purpose = x.Purpose, channel = x.Channel, granted = x.Granted, updatedAt = x.UpdatedAt, policyVersion = x.PolicyVersion }),
+                    creditOwed = owed.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    invoices = invoices.Select(x => new { invoiceNo = x.InvoiceNo, finalizedAt = x.FinalizedAt, total = x.Total.ToString(System.Globalization.CultureInfo.InvariantCulture) }),
+                };
+            }, ct));
+        }
+
+        return Results.Ok(new
+        {
+            exportedAt = DateTimeOffset.UtcNow, publicCode = me.PublicCode, maskedPhone = me.MaskedPhone, stores,
+            deletion = erasure is null ? null : new { requestedAt = erasure.RequestedAt, executeAfter = erasure.DueAt },
+        });
+    })
+    .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy);
+
+static object DeletionJson(ErasureView e) => new { requestId = e.Id, status = e.Status, requestedAt = e.RequestedAt, executeAfter = e.DueAt };
+
+customerApi.MapPost("/account/deletion", async (IUnitOfWork uow, ICreditLedger ledger, HttpContext http, CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<ICustomerErasures>() is not { } erasures || http.RequestServices.GetService<IMemberships>() is not { } memberships) return CustomerAuthOff(http);
+        if (!Guid.TryParse(http.User.FindFirst("sub")?.Value, out Guid customerId)) return Problems.Create(http, StatusCodes.Status401Unauthorized, "invalid-token", "Not signed in");
+        // money owed to a store is not erased with the person: they settle first
+        foreach (MembershipRef m in await uow.ExecuteWithoutTenantAsync(null, (s, c) => memberships.ListAsync(s, customerId, c), ct))
+        {
+            if (await uow.ExecuteAsync(new FixedTenantContext(new TenantId(m.TenantId)), (s, c) => ledger.OwedAsync(s, m.MembershipId, c), ct) > 0)
+            {
+                return Problems.Create(http, StatusCodes.Status409Conflict, "outstanding-credit", "A credit balance is still owed to a store; settle it before deleting the account");
+            }
+        }
+
+        ErasureView e = await uow.ExecuteWithoutTenantAsync(null, (s, c) => erasures.RequestAsync(s, customerId, DateTimeOffset.UtcNow, c), ct);
+        return Results.Accepted("/api/v1/c/account/deletion", DeletionJson(e));
+    })
+    .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy);
+
+customerApi.MapGet("/account/deletion", async (IUnitOfWork uow, HttpContext http, CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<ICustomerErasures>() is not { } erasures) return CustomerAuthOff(http);
+        if (!Guid.TryParse(http.User.FindFirst("sub")?.Value, out Guid customerId)) return Problems.Create(http, StatusCodes.Status401Unauthorized, "invalid-token", "Not signed in");
+        ErasureView? e = await uow.ExecuteWithoutTenantAsync(null, (s, c) => erasures.OpenAsync(s, customerId, c), ct);
+        return e is null ? Problems.NotFound(http) : Results.Ok(DeletionJson(e));
+    })
+    .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy);
+
+customerApi.MapDelete("/account/deletion", async (IUnitOfWork uow, HttpContext http, CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<ICustomerErasures>() is not { } erasures) return CustomerAuthOff(http);
+        if (!Guid.TryParse(http.User.FindFirst("sub")?.Value, out Guid customerId)) return Problems.Create(http, StatusCodes.Status401Unauthorized, "invalid-token", "Not signed in");
+        return await uow.ExecuteWithoutTenantAsync(null, (s, c) => erasures.CancelAsync(s, customerId, DateTimeOffset.UtcNow, c), ct) ? Results.NoContent() : Problems.NotFound(http);
     })
     .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy);
 

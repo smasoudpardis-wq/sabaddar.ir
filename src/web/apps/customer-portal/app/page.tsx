@@ -139,6 +139,55 @@ function MyQr() {
   );
 }
 
+function Privacy() {
+  const [deletion, setDeletion] = useState<{ executeAfter: string } | null>(null);
+  const [msg, setMsg] = useState('');
+  const load = useCallback(async () => {
+    const r = await api('/account/deletion');
+    setDeletion(r.ok ? await r.json() : null);
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  async function download() {
+    setMsg('');
+    const r = await api('/data-export', 'POST');
+    if (!r.ok) { setMsg('دریافت داده‌ها ممکن نشد؛ دوباره تلاش کنید.'); return; }
+    const url = URL.createObjectURL(new Blob([await r.text()], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = 'my-data.json'; a.click();
+    URL.revokeObjectURL(url);
+    setMsg('فایل داده‌های شما دریافت شد.');
+  }
+  async function requestDeletion() {
+    if (!window.confirm('حساب شما پس از ۳۰ روز حذف (ناشناس) می‌شود. ادامه می‌دهید؟')) return;
+    setMsg('');
+    const r = await api('/account/deletion', 'POST');
+    if (r.ok) { await load(); return; }
+    const p = (await r.json().catch(() => null)) as { code?: string } | null;
+    setMsg(p?.code === 'outstanding-credit' ? 'تا وقتی به فروشگاهی بدهکار هستید، حساب حذف نمی‌شود؛ ابتدا تسویه کنید.' : 'درخواست ثبت نشد؛ دوباره تلاش کنید.');
+  }
+  async function cancel() {
+    const r = await api('/account/deletion', 'DELETE');
+    if (r.ok) await load(); else setMsg('لغو نشد؛ دوباره تلاش کنید.');
+  }
+  return (
+    <section aria-labelledby="pv-h">
+      <h2 id="pv-h">حریم خصوصی من</h2>
+      <button data-testid="portal-export" type="button" onClick={() => void download()}>دریافت داده‌های من</button>
+      {deletion ? (
+        <div data-testid="portal-deletion-pending" role="status">
+          <p>حذف حساب شما برای {new Date(deletion.executeAfter).toLocaleDateString('fa-IR')} ثبت شده است. تا آن روز می‌توانید لغو کنید.</p>
+          <button data-testid="portal-deletion-cancel" type="button" onClick={() => void cancel()}>لغو حذف حساب</button>
+        </div>
+      ) : (
+        <button data-testid="portal-deletion-request" type="button" onClick={() => void requestDeletion()}>درخواست حذف حساب</button>
+      )}
+      {msg && <p role="status" data-testid="portal-privacy-msg">{msg}</p>}
+      <p>فاکتورهای فروشگاه‌ها طبق الزام نگهداری اسناد باقی می‌ماند، اما دیگر به هویت شما وصل نیست.</p>
+    </section>
+  );
+}
+
 export default function PortalPage() {
   const [state, setState] = useState<'loading' | 'out' | 'in'>('loading');
   const [me, setMe] = useState<{ publicCode: string; maskedPhone: string } | null>(null);
@@ -172,6 +221,7 @@ export default function PortalPage() {
       <h2>فروشگاه‌های من</h2>
       {stores.length === 0 && <p data-testid="portal-no-stores">هنوز عضو هیچ فروشگاهی نیستید. با اسکن QR فروشگاه عضو شوید.</p>}
       {stores.map((m) => <Store key={m.membershipId} m={m} reload={() => void load()} />)}
+      <Privacy />
       <section aria-labelledby="rc-h">
         <h2 id="rc-h">فاکتورهای من</h2>
         {receipts.length === 0 ? <p data-testid="portal-no-receipts">فاکتوری برای نمایش نیست.</p> : (

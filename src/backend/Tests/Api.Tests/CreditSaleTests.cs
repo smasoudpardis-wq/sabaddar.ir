@@ -453,4 +453,48 @@ public sealed class CreditSaleTests : IClassFixture<ApiFactory>, IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await me.Client.GetAsync($"/api/v1/c/memberships/{otherMembership}/receipts/{theirSale}")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await _factory.CreateClient().GetAsync("/api/v1/c/receipts")).StatusCode);
     }
+
+    [DbFact]
+    public async Task NFRPRIV003_a_customer_exports_their_data_and_asks_to_be_erased_unless_a_store_is_owed()
+    {
+        await Product("CR-E", "100000", "100", "50000");
+        await OpenShift("cashier", _r1);
+        var me = await NewPersonAsync();
+        Guid mine = await MemberAsync(me);
+        Assert.Equal(HttpStatusCode.Created, (await Idem(As("owner", false), "/api/v1/credit-accounts", new
+        {
+            tenantCustomerId = mine, creditLimit = "5000000", creditIdentity = new { type = "Individual", fullName = "من", nationalId = NationalCode() },
+        })).StatusCode);
+        JsonElement cart = await CartFor("cashier", _r1, mine, "CR-E");
+        Assert.Equal(HttpStatusCode.OK, (await Tender("cashier", cart, "CustomerCredit", Total(cart))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await FinalizeCurrent("cashier", cart)).StatusCode);
+
+        // the export holds the person's own stores, what they owe and their invoices; no token, no export
+        HttpResponseMessage export = await me.Client.PostAsync("/api/v1/c/data-export", null);
+        Assert.Equal(HttpStatusCode.OK, export.StatusCode);
+        JsonElement doc = await Body(export);
+        Assert.Equal(me.Code, doc.GetProperty("publicCode").GetString());
+        JsonElement store = Assert.Single(doc.GetProperty("stores").EnumerateArray());
+        Assert.Equal("110000", store.GetProperty("creditOwed").GetString());
+        Assert.Equal(1, store.GetProperty("invoices").GetArrayLength());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _factory.CreateClient().PostAsync("/api/v1/c/data-export", null)).StatusCode);
+
+        // owing: not erased
+        HttpResponseMessage refused = await me.Client.PostAsync("/api/v1/c/account/deletion", null);
+        Assert.Equal((HttpStatusCode.Conflict, "outstanding-credit"), (refused.StatusCode, await Code(refused)));
+
+        // nothing owed: accepted for 30 days, once, visible, and cancellable
+        var free = await NewPersonAsync();
+        await MemberAsync(free);
+        HttpResponseMessage ask = await free.Client.PostAsync("/api/v1/c/account/deletion", null);
+        Assert.Equal(HttpStatusCode.Accepted, ask.StatusCode);
+        JsonElement req = await Body(ask);
+        DateTimeOffset after = req.GetProperty("executeAfter").GetDateTimeOffset();
+        Assert.InRange((after - DateTimeOffset.UtcNow).TotalDays, 29.9, 30.1);
+        Assert.Equal(req.GetProperty("requestId").GetGuid(), (await Body(await free.Client.PostAsync("/api/v1/c/account/deletion", null))).GetProperty("requestId").GetGuid());
+        Assert.Equal(HttpStatusCode.OK, (await free.Client.GetAsync("/api/v1/c/account/deletion")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await free.Client.DeleteAsync("/api/v1/c/account/deletion")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await free.Client.GetAsync("/api/v1/c/account/deletion")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await free.Client.DeleteAsync("/api/v1/c/account/deletion")).StatusCode);
+    }
 }

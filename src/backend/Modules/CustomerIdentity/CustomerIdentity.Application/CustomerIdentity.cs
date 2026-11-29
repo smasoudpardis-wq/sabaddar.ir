@@ -333,6 +333,34 @@ public interface ICustomerMerges
     Task FinishAsync(IUnitOfWorkScope scope, Guid from, Guid into, CancellationToken cancellationToken);
 }
 
+/// <summary>US-147 / NFR-PRIV-003: the customer's request to be erased. Pending for 30 days (they may cancel by signing in), then the nightly job ends their memberships and anonymises the identity.</summary>
+public sealed record ErasureView(Guid Id, DateTimeOffset RequestedAt, DateTimeOffset DueAt, string Status);
+
+public interface ICustomerErasures
+{
+    public static readonly TimeSpan Wait = TimeSpan.FromDays(30);
+
+    /// <summary>The open request, or a new one due after <see cref="Wait"/>; one open request per customer.</summary>
+    Task<ErasureView> RequestAsync(IUnitOfWorkScope scope, Guid customerId, DateTimeOffset now, CancellationToken cancellationToken);
+
+    Task<ErasureView?> OpenAsync(IUnitOfWorkScope scope, Guid customerId, CancellationToken cancellationToken);
+
+    /// <summary>False when nothing was pending.</summary>
+    Task<bool> CancelAsync(IUnitOfWorkScope scope, Guid customerId, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>Requests whose 30 days are over (customer ids), oldest first.</summary>
+    Task<IReadOnlyList<(Guid RequestId, Guid CustomerId)>> DueAsync(IUnitOfWorkScope scope, DateTimeOffset now, int limit, CancellationToken cancellationToken);
+
+    /// <summary>The stores where the customer is an active member.</summary>
+    Task<IReadOnlyList<(Guid TenantId, Guid MembershipId)>> MembershipsOfAsync(IUnitOfWorkScope scope, Guid customerId, CancellationToken cancellationToken);
+
+    /// <summary>The last step: the numbers are wiped, the code retired, open QRs removed and the identity is Anonymized; the request is Done.</summary>
+    Task FinishAsync(IUnitOfWorkScope scope, Guid requestId, Guid customerId, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>The request cannot run (for example money is owed): it stays on record with the reason and the customer is not erased.</summary>
+    Task BlockAsync(IUnitOfWorkScope scope, Guid requestId, string reason, DateTimeOffset now, CancellationToken cancellationToken);
+}
+
 public interface IStoreMembers
 {
     /// <summary>The customer's active membership in the current store (BR-061: only this store).</summary>

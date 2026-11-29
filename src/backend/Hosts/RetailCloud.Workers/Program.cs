@@ -24,6 +24,10 @@ builder.Services.AddSingleton<RetailCloud.Platform.Infrastructure.RetentionJob>(
 builder.Services.AddSingleton<RetailCloud.Receivables.Application.ICreditPolicies, RetailCloud.Receivables.Infrastructure.PostgresCreditPolicies>();   // US-125
 builder.Services.AddSingleton<RetailCloud.Receivables.Application.ICreditUpkeep, RetailCloud.Receivables.Infrastructure.PostgresCreditUpkeep>();
 builder.Services.AddSingleton<RetailCloud.Notifications.Application.INotifications, RetailCloud.Notifications.Infrastructure.PostgresNotifications>();
+builder.Services.AddSingleton<RetailCloud.Receivables.Application.ICreditLedger, RetailCloud.Receivables.Infrastructure.PostgresCreditLedger>();   // US-147: owed before erasing
+builder.Services.AddSingleton<RetailCloud.CustomerIdentity.Application.IMemberships, RetailCloud.CustomerIdentity.Infrastructure.PostgresMemberships>();
+builder.Services.AddSingleton<RetailCloud.CustomerIdentity.Application.ICustomerErasures, RetailCloud.CustomerIdentity.Infrastructure.PostgresCustomerErasures>();
+builder.Services.AddSingleton<RetailCloud.Workers.ErasureJob>();
 builder.Services.AddSingleton<RetailCloud.Workers.CreditJob>();   // BR-087, TEN-005.1
 // Consumers (IIntegrationEventConsumer), one per module and purpose. Never rename a deployed consumer (inbox key).
 builder.Services.AddSingleton<IIntegrationEventConsumer, RetailCloud.IdentityAccess.Infrastructure.OwnerMembershipConsumer>();

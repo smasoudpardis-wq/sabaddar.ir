@@ -1290,4 +1290,25 @@ SELECT t.ok('T348 another store sees no alias (RLS)', (SELECT count(*) FROM cid.
 RESET ROLE;
 SELECT set_config('app.tenant_id', '', false);
 
+-- US-147 erasing a customer's account (NFR-PRIV-003)
+SET ROLE rc_app;
+INSERT INTO cid.global_customer (id, public_code) VALUES ('c2000000-0000-0000-0000-0000000000e1', 'CU-23456783');
+SELECT t.expect_error('T349 erasure waits at least 30 days', '23514',
+  $$INSERT INTO cid.erasure_request (id, global_customer_id, due_at) VALUES (gen_random_uuid(), 'c2000000-0000-0000-0000-0000000000e1', now() + interval '29 days')$$);
+INSERT INTO cid.erasure_request (id, global_customer_id, due_at) VALUES ('c2000000-0000-0000-0000-0000000000e2', 'c2000000-0000-0000-0000-0000000000e1', now() + interval '30 days');
+SELECT t.expect_error('T350 one open request per customer', '23505',
+  $$INSERT INTO cid.erasure_request (id, global_customer_id, due_at) VALUES (gen_random_uuid(), 'c2000000-0000-0000-0000-0000000000e1', now() + interval '31 days')$$);
+SELECT t.expect_error('T351 a request that is over says when', '23514', $$UPDATE cid.erasure_request SET status = 'Cancelled' WHERE id = 'c2000000-0000-0000-0000-0000000000e2'$$);
+UPDATE cid.erasure_request SET status = 'Cancelled', finished_at = now() WHERE id = 'c2000000-0000-0000-0000-0000000000e2';
+INSERT INTO cid.erasure_request (id, global_customer_id, due_at) VALUES (gen_random_uuid(), 'c2000000-0000-0000-0000-0000000000e1', now() + interval '30 days');
+SELECT t.ok('T352 after a cancel the customer may ask again', (SELECT count(*) FROM cid.erasure_request WHERE global_customer_id = 'c2000000-0000-0000-0000-0000000000e1') = 2);
+SELECT t.expect_error('T353 the request itself cannot be moved earlier', '42501', $$UPDATE cid.erasure_request SET due_at = now()$$);
+RESET ROLE;
+SET ROLE rc_worker;
+SELECT t.expect_error('T354 the nightly job anonymises but cannot create customers', '42501', $$INSERT INTO cid.global_customer (id, public_code) VALUES (gen_random_uuid(), 'CU-23456784')$$);
+SELECT t.expect_error('T355 nor change a public code', '42501', $$UPDATE cid.global_customer SET public_code = 'CU-23456785'$$);
+UPDATE cid.global_customer SET status = 'Anonymized' WHERE id = 'c2000000-0000-0000-0000-0000000000e1';
+SELECT t.ok('T356 the nightly job anonymises an identity', (SELECT status FROM cid.global_customer WHERE id = 'c2000000-0000-0000-0000-0000000000e1') = 'Anonymized');
+RESET ROLE;
+
 \echo '== ALL CHECKS PASSED'

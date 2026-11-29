@@ -331,6 +331,9 @@ try {
   await page.getByTestId('discount-submit').click();
   await page.locator('[data-rule="جشنواره آزمایشی"]').waitFor();
   check('K01', 'the owner adds a 10% automatic rule for a product (CAT-010)', true);
+  // the caps load after the page opens and may overwrite what was typed first: type, let it settle, and type again if it was reset
+  await page.getByTestId('cap-Cashier').fill('5');
+  await page.waitForTimeout(600);
   await page.getByTestId('cap-Cashier').fill('5');
   // the rule above already shows «saved»: wait for the caps' own answer, not for that message
   await Promise.all([
@@ -1057,6 +1060,14 @@ try {
   const pt_otherCredit = await portalCtx.request.get(`${PORTAL}/bff/memberships/${pt_E6}/credit`, { headers: { cookie: `rc_cust=${pt_mint(pt_E1)}` } });
   check('PT04', 'the QR shows, the page passes the accessibility rules, and another customer cannot reach this one\'s pt_invoice or credit',
     (await ptl.getByTestId('portal-qr-image').count()) === 1 && pt_a11y.length === 0 && pt_other.status() === 404 && pt_otherCredit.status() === 404, `${pt_other.status()} ${pt_otherCredit.status()} ${JSON.stringify(pt_a11y).slice(0, 200)}`);
+  // PT06 US-147 (NFR-PRIV-003): the customer downloads their own data; erasing is refused while a store is owed (this customer has an open credit invoice)
+  const [dl] = await Promise.all([ptl.waitForEvent('download'), ptl.getByTestId('portal-export').click()]);
+  const pt_doc = JSON.parse(await (await import('node:fs/promises')).readFile(await dl.path(), 'utf8'));
+  ptl.once('dialog', (d) => void d.accept());
+  await ptl.getByTestId('portal-deletion-request').click();
+  await ptl.getByTestId('portal-privacy-msg').filter({ hasText: 'تسویه' }).waitFor();
+  check('PT06', 'the data download holds this customer and their stores; erasing is refused while a store is owed',
+    pt_doc.publicCode === 'CU-E2ECRD24' && pt_doc.stores.length >= 1 && pt_doc.stores[0].invoices.length >= 1 && (await ptl.getByTestId('portal-deletion-pending').count()) === 0, JSON.stringify(pt_doc).slice(0, 160));
   await ptl.getByTestId('portal-logout').click();
   await ptl.getByTestId('portal-phone').waitFor();
   check('PT05', 'signing out removes the session at once', (await ptl.request.get(`${PORTAL}/bff/me`)).status() === 401);

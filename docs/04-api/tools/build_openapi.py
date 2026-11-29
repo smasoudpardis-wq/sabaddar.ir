@@ -526,6 +526,12 @@ schema("CustomerReceiptSummary", saleId="uuid", membershipId="uuid", storeName="
 schema("BaleLinkToken", deepLink="str", expiresAt="dt")
 schema("CustomerCreditSummary", storeName="str", outstanding="money", overdue="money", nextDueDate="date?", advance="money",
        openCharges=[{"chargeId": "uuid", "invoiceNo": "str", "amount": "money", "open": "money", "dueDate": "date"}])
+schema("DeletionRequest", requestId="uuid", status=("enum", ["Pending"]), requestedAt="dt", executeAfter="dt")
+schema("CustomerDataExport", exportedAt="dt", publicCode="str", maskedPhone="str",
+       stores=[{"storeName": "str", "joinedAt": "dt", "creditOwed": "money",
+                "consents": [{"purpose": "str", "channel": "str", "granted": "bool", "updatedAt": "dt", "policyVersion": "str"}],
+                "invoices": [{"invoiceNo": "str", "finalizedAt": "dt", "total": "money"}]}],
+       **{"deletion?": {"requestedAt": "dt", "executeAfter": "dt"}})
 schema("PortalPaymentCreate", membershipId="uuid", amount="money")
 schema("StoreAccessEvent", storeName="str", at="dt", kind=("enum", ["Lookup", "ReceiptLinked"]))
 schema("ReceiptPublic", storeName="str?", branchName="str?", invoiceNo="str", finalizedAt="dt",
@@ -1456,9 +1462,14 @@ op("post", "/c/payments/intents", "portalPayBalance", "Portal", "پرداخت آ
    body="PortalPaymentCreate", resp="PaymentIntent", resp_code="201", reqs=["CRD-005"], audited=True)
 op("post", "/c/bale/link-token", "portalBaleLinkToken", "Portal", "Deep Link اتصال بله (۱۰ دقیقه، یک‌بارمصرف)",
    aud="customer", resp="BaleLinkToken", resp_code="201", reqs=["NOT-003", "TM-032"])
-op("post", "/c/data-export", "portalExportMyData", "Portal", "Export داده من", aud="customer", resp_code="202", reqs=["NFR-PRIV-003"], audited=True)
-op("post", "/c/account/deletion", "portalRequestDeletion", "Portal", "درخواست حذف حساب (ناشناس‌سازی پس از ۳۰ روز)",
-   aud="customer", resp_code="202", reqs=["NFR-PRIV-003", "BR-087"], audited=True)
+op("post", "/c/data-export", "portalExportMyData", "Portal", "Export داده من (JSON: هویت، فروشگاه‌ها، رضایت‌ها، مانده و فاکتورها)", aud="customer",
+   resp="CustomerDataExport", reqs=["NFR-PRIV-003"], audited=True)
+op("post", "/c/account/deletion", "portalRequestDeletion", "Portal", "درخواست حذف حساب (ناشناس‌سازی پس از ۳۰ روز؛ تا آن زمان قابل لغو)",
+   aud="customer", resp="DeletionRequest", resp_code="202", reqs=["NFR-PRIV-003", "BR-087"], audited=True, conflict=True,
+   desc="`409 outstanding-credit` while money is owed to any store.")
+op("get", "/c/account/deletion", "portalGetDeletion", "Portal", "وضعیت درخواست حذف باز (۴۰۴ اگر نیست)", aud="customer", resp="DeletionRequest",
+   reqs=["NFR-PRIV-003"])
+op("delete", "/c/account/deletion", "portalCancelDeletion", "Portal", "لغو درخواست حذف", aud="customer", no_content=True, reqs=["NFR-PRIV-003"], audited=True)
 
 # ---------------- Public receipt & webhooks
 tag("Public", "لینک فاکتور و Webhookهای بیرونی")

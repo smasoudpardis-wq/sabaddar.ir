@@ -183,6 +183,14 @@ public sealed class PostgresCreditLedger : ICreditLedger
         return new CollectResult(CollectOutcome.Done, new CollectionView(id, amount, allocations, advance, at), customer);
     }
 
+    public async Task<long> OwedAsync(IUnitOfWorkScope scope, Guid tenantCustomerId, CancellationToken cancellationToken)
+    {
+        await using NpgsqlCommand cmd = ((PostgresUnitOfWorkScope)scope).Command(
+            "SELECT coalesce(sum(outstanding), 0)::bigint FROM ar.credit_account WHERE tenant_customer_id IN (SELECT $1::uuid UNION SELECT old_membership_id FROM cid.membership_alias WHERE new_membership_id = $1)");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = tenantCustomerId });
+        return (long)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     public async Task<CreditSummary?> SummaryAsync(IUnitOfWorkScope scope, Guid tenantCustomerId, DateOnly today, CancellationToken cancellationToken)
     {
         var s = (PostgresUnitOfWorkScope)scope;
