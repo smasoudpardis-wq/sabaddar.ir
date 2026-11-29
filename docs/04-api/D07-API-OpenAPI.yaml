@@ -7771,8 +7771,12 @@ paths:
       summary: فاکتورهای من (فقط Membershipهای خودم)
       security: *id005
       parameters:
-      - $ref: '#/components/parameters/Cursor'
-      - $ref: '#/components/parameters/Limit'
+      - name: membershipId
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
       responses:
         '200':
           description: Success
@@ -7783,18 +7787,66 @@ paths:
                 additionalProperties: false
                 required:
                 - items
-                - page
                 properties:
                   items:
                     type: array
                     items:
                       $ref: '#/components/schemas/CustomerReceiptSummary'
-                  page:
-                    $ref: '#/components/schemas/PageInfo'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          description: Unexpected error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      x-idempotent: false
+      x-requirements:
+      - CUS-010
+  /c/memberships/{membershipId}/receipts/{saleId}:
+    get:
+      operationId: portalGetReceipt
+      tags:
+      - Portal
+      summary: جزئیات یک فاکتور من
+      security: *id005
+      parameters:
+      - name: membershipId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: saleId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceiptPublic'
+          headers:
+            ETag:
+              schema:
+                type: string
+              description: Weak ETag of version
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         default:
@@ -11175,6 +11227,8 @@ components:
           - string
           - 'null'
           format: date
+        advance:
+          $ref: '#/components/schemas/Money'
         openCharges:
           type: array
           items:
@@ -11204,6 +11258,7 @@ components:
       - outstanding
       - overdue
       - nextDueDate
+      - advance
       - openCharges
     CustomerMe:
       type: object
@@ -11253,6 +11308,9 @@ components:
         saleId:
           type: string
           format: uuid
+        membershipId:
+          type: string
+          format: uuid
         storeName:
           type: string
         invoiceNo:
@@ -11263,9 +11321,13 @@ components:
           type: string
           format: date-time
         receiptUrl:
-          type: string
+          type:
+          - string
+          - 'null'
+          description: Link tokens are stored only as hashes, so the portal shows the invoice through portalGetReceipt instead
       required:
       - saleId
+      - membershipId
       - storeName
       - invoiceNo
       - total

@@ -137,6 +137,9 @@ public interface ISales
     /// <summary>CUS-009: the store revokes every link of a sale; returns how many were in force.</summary>
     Task<int> RevokeReceiptLinksAsync(IUnitOfWorkScope scope, Guid saleId, CancellationToken cancellationToken);
 
+    /// <summary>CUS-010: the finalized invoices of one membership (and of the memberships merged into it), newest first.</summary>
+    Task<IReadOnlyList<CustomerSale>> ForCustomerAsync(IUnitOfWorkScope scope, Guid membershipId, int limit, CancellationToken cancellationToken);
+
     /// <summary>Without a store context: the store and sale of a link in force (sales.receipt_link_target).</summary>
     Task<(Guid TenantId, Guid SaleId)?> ReceiptLinkTargetAsync(IUnitOfWorkScope scope, byte[] tokenHash, CancellationToken cancellationToken);
 
@@ -222,6 +225,8 @@ public static class InvoiceNumbers
 }
 
 /// <summary>BR-086: what a receipt prints besides the sale itself.</summary>
+public sealed record CustomerSale(Guid SaleId, string InvoiceNo, DateTimeOffset FinalizedAt, long Total);
+
 public sealed record ReceiptSnapshot(string? TemplateRef, string? Footer, string? Signature, int PrintCount);
 
 /// <summary>BR-073: what a tax invoice needs of its buyer. An individual gives a national id (with its check digit); a legal entity its economic code.</summary>

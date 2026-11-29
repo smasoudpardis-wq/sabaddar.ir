@@ -136,6 +136,16 @@ for i in \$(seq 1 40); do curl -s --max-time 1 -o /dev/null http://127.0.0.1:300
 exec "$LOGS/start-bff.sh"
 SH
 chmod +x "$LOGS/start-bff.sh" "$LOGS/restart-bff.sh"
+# US-145: the customer portal (its own Next app, port 3100); needs only the API address, no Keycloak and no Valkey
+PORTAL_APP="$(cd "$APP/../customer-portal" && pwd)"
+cat > "$LOGS/start-portal.sh" <<SH
+#!/usr/bin/env bash
+cd "$PORTAL_APP" && APP_URL=http://127.0.0.1:3100 API_URL=http://127.0.0.1:5080 COOKIE_SECURE=false NEXT_TELEMETRY_DISABLED=1 \
+  setsid npx next start -H 127.0.0.1 -p 3100 >>"$LOGS/portal.log" 2>&1 &
+echo \$! > "$LOGS/portal.pid"
+for i in \$(seq 1 60); do curl -s --max-time 2 -o /dev/null http://127.0.0.1:3100/ && exit 0; sleep 0.5; done; exit 1
+SH
+chmod +x "$LOGS/start-portal.sh"
 # customer sign-in keys (US-141): throw-away values for this run only, never a real key
 CUSTOMER_DEV_KEY=$(head -c 32 /dev/urandom | base64)
 # US-121: one customer who is already a member of store A (the credit-account page finds them by their public code). The phone is
@@ -162,6 +172,7 @@ DELETE FROM ar.credit_account_change WHERE tenant_id = '$T1';
 DELETE FROM ar.receivable_entry WHERE tenant_id = '$T1';
 DELETE FROM ar.credit_account WHERE tenant_id = '$T1';
 DELETE FROM cid.tenant_customer_membership WHERE tenant_id = '$T1';
+DELETE FROM cid.qr_token WHERE global_customer_id IN ('0194f000-0000-7000-8000-0000000000e1', '0194f000-0000-7000-8000-0000000000e4');
 DELETE FROM cid.verified_contact WHERE global_customer_id = '0194f000-0000-7000-8000-0000000000e1';
 DELETE FROM cid.global_customer WHERE id = '0194f000-0000-7000-8000-0000000000e1';
 DELETE FROM cid.verified_contact WHERE lookup_hash = decode(split_part('$SEED_CUSTOMER', ' ', 2), 'hex');
@@ -180,8 +191,8 @@ INSERT INTO cid.tenant_customer_membership (tenant_id, id, global_customer_id, j
 SQL
 WORKER_PG=$(printf '%s' "$RC_TEST_PG" | sed 's/Username=rc_app_test;Password=rc_app_test/Username=rc_worker_test;Password=rc_worker_test/')
 # next-server can outlive its process group after a restart; free the ports too so the next run starts clean.
-free_ports() { for p in 3000 5080; do pid=$( (command -v fuser >/dev/null && fuser -n tcp "$p" 2>/dev/null) || true); [ -n "$pid" ] && kill $pid 2>/dev/null || true; done; }
-cleanup() { kill -- -"${API_PID:-0}" 2>/dev/null || true; kill -- -"${WORKERS_PID:-0}" 2>/dev/null || true; free_ports; [ -f "$LOGS/bff.pid" ] && kill -- -"$(cat "$LOGS/bff.pid")" 2>/dev/null || true; }
+free_ports() { for p in 3000 3100 5080; do pid=$( (command -v fuser >/dev/null && fuser -n tcp "$p" 2>/dev/null) || true); [ -n "$pid" ] && kill $pid 2>/dev/null || true; done; }
+cleanup() { kill -- -"${API_PID:-0}" 2>/dev/null || true; kill -- -"${WORKERS_PID:-0}" 2>/dev/null || true; free_ports; [ -f "$LOGS/bff.pid" ] && kill -- -"$(cat "$LOGS/bff.pid")" 2>/dev/null || true; [ -f "$LOGS/portal.pid" ] && kill -- -"$(cat "$LOGS/portal.pid")" 2>/dev/null || true; }
 trap cleanup EXIT
 # Build once, sequentially: two concurrent `dotnet run` builds race on the shared BuildingBlocks outputs
 # (CI saw "deps.json is being used by another process" and the Workers never started).
@@ -198,9 +209,10 @@ trap cleanup EXIT
 ( cd "$BACKEND" && exec setsid env DOTNET_ENVIRONMENT=Development ConnectionStrings__Main="$WORKER_PG" \
   dotnet run --no-build --no-launch-profile --project Hosts/RetailCloud.Workers >"$LOGS/workers.log" 2>&1 ) & WORKERS_PID=$!
 "$LOGS/start-bff.sh" || { echo "BFF did not start"; tail -30 "$LOGS/bff.log"; exit 1; }
+"$LOGS/start-portal.sh" || { echo "portal did not start"; tail -30 "$LOGS/portal.log"; exit 1; }
 for i in $(seq 1 180); do curl -sf http://127.0.0.1:5080/health >/dev/null && break; sleep 1; done
 curl -sf http://127.0.0.1:5080/health >/dev/null || { echo "API did not start"; tail -30 "$LOGS/api.log"; exit 1; }
 
 # 4. Browser checks.
-T1=$T1 T2=$T2 TF=$TF APPROVAL_ID=$APPROVAL SUPPORT_ID=$SUPPORT APP_DIR="$APP" RESTART_BFF="$LOGS/restart-bff.sh" node "$HERE/bff.e2e.mjs" \
+CUSTOMER_DEV_KEY="$CUSTOMER_DEV_KEY" T1=$T1 T2=$T2 TF=$TF APPROVAL_ID=$APPROVAL SUPPORT_ID=$SUPPORT APP_DIR="$APP" RESTART_BFF="$LOGS/restart-bff.sh" node "$HERE/bff.e2e.mjs" \
   || { echo "--- api.log"; tail -30 "$LOGS/api.log"; echo "--- workers.log"; tail -30 "$LOGS/workers.log"; echo "--- bff.log"; tail -30 "$LOGS/bff.log"; exit 1; }

@@ -521,9 +521,10 @@ schema("ConsentUpdate", consents=[{"purpose": ("enum", ["Operational", "Marketin
        policyVersion="str")
 schema("JoinRequest", consents=[{"purpose": ("enum", ["Operational", "Marketing"]), "channel": ("enum", ["Sms", "Bale"]), "granted": "bool"}],
        policyVersion="str")
-schema("CustomerReceiptSummary", saleId="uuid", storeName="str", invoiceNo="str", total="money", finalizedAt="dt", receiptUrl="str")
+schema("CustomerReceiptSummary", saleId="uuid", membershipId="uuid", storeName="str", invoiceNo="str", total="money", finalizedAt="dt",
+       receiptUrl=("desc", "str?", "Link tokens are stored only as hashes, so the portal shows the invoice through portalGetReceipt instead"))
 schema("BaleLinkToken", deepLink="str", expiresAt="dt")
-schema("CustomerCreditSummary", storeName="str", outstanding="money", overdue="money", nextDueDate="date?",
+schema("CustomerCreditSummary", storeName="str", outstanding="money", overdue="money", nextDueDate="date?", advance="money",
        openCharges=[{"chargeId": "uuid", "invoiceNo": "str", "amount": "money", "open": "money", "dueDate": "date"}])
 schema("PortalPaymentCreate", membershipId="uuid", amount="money")
 schema("StoreAccessEvent", storeName="str", at="dt", kind=("enum", ["Lookup", "ReceiptLinked"]))
@@ -1445,7 +1446,10 @@ op("put", "/c/memberships/{membershipId}/consents", "portalUpdateConsents", "Por
 op("get", "/c/memberships/{membershipId}/access-history", "portalAccessHistory", "Portal", "تاریخچه دسترسی فروشگاه به پروفایل",
    aud="customer", resp="StoreAccessEvent", list_of=True, page=True, reqs=["D-47"])
 op("get", "/c/receipts", "portalListReceipts", "Portal", "فاکتورهای من (فقط Membershipهای خودم)", aud="customer",
-   resp="CustomerReceiptSummary", list_of=True, page=True, reqs=["CUS-010"])
+   resp="CustomerReceiptSummary", list_of=True, reqs=["CUS-010"],
+   params=[{"name": "membershipId", "in": "query", "required": False, "schema": {"type": "string", "format": "uuid"}}])
+op("get", "/c/memberships/{membershipId}/receipts/{saleId}", "portalGetReceipt", "Portal", "جزئیات یک فاکتور من", aud="customer",
+   resp="ReceiptPublic", reqs=["CUS-010"])
 op("get", "/c/memberships/{membershipId}/credit", "portalGetCredit", "Portal", "مانده و سررسید نسیه همین فروشگاه",
    aud="customer", resp="CustomerCreditSummary", reqs=["CRD-009", "AT-313"])
 op("post", "/c/payments/intents", "portalPayBalance", "Portal", "پرداخت آنلاین مانده نسیه", aud="customer", idem=True,

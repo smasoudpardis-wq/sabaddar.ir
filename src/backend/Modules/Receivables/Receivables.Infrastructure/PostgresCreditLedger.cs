@@ -183,6 +183,40 @@ public sealed class PostgresCreditLedger : ICreditLedger
         return new CollectResult(CollectOutcome.Done, new CollectionView(id, amount, allocations, advance, at), customer);
     }
 
+    public async Task<CreditSummary?> SummaryAsync(IUnitOfWorkScope scope, Guid tenantCustomerId, DateOnly today, CancellationToken cancellationToken)
+    {
+        var s = (PostgresUnitOfWorkScope)scope;
+        Guid account;
+        long outstanding, advance;
+        await using (NpgsqlCommand look = s.Command(
+                         "SELECT id, outstanding, advance FROM ar.credit_account WHERE tenant_customer_id IN (SELECT $1::uuid UNION SELECT old_membership_id FROM cid.membership_alias WHERE new_membership_id = $1) " +
+                         "ORDER BY created_at LIMIT 1"))
+        {
+            look.Parameters.Add(new NpgsqlParameter { Value = tenantCustomerId });
+            await using NpgsqlDataReader r = await look.ExecuteReaderAsync(cancellationToken);
+            if (!await r.ReadAsync(cancellationToken)) return null;
+            (account, outstanding, advance) = (r.GetGuid(0), r.GetInt64(1), r.GetInt64(2));
+        }
+
+        var charges = new List<OpenChargeView>();
+        await using (NpgsqlCommand cmd = s.Command(
+                         "SELECT e.id, coalesce(sl.invoice_no, ''), e.amount, e.open_amount, e.due_date FROM ar.receivable_entry e " +
+                         "LEFT JOIN sales.sale sl ON e.source_type = 'Sale' AND sl.id = e.source_id " +
+                         "WHERE e.account_id = $1 AND e.entry_type = 'Charge' AND e.open_amount > 0 ORDER BY e.due_date, e.id"))
+        {
+            cmd.Parameters.Add(new NpgsqlParameter { Value = account });
+            await using NpgsqlDataReader r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                charges.Add(new OpenChargeView(r.GetGuid(0), r.GetString(1), r.GetInt64(2), r.GetInt64(3), DateOnly.FromDateTime(r.GetDateTime(4))));
+            }
+        }
+
+        long overdue = charges.Where(c => c.DueDate < today).Sum(c => c.Open);
+        DateOnly? next = charges.Where(c => c.DueDate >= today).Select(c => (DateOnly?)c.DueDate).Min();
+        return new CreditSummary(outstanding, overdue, next, advance, charges);
+    }
+
     public async Task AttachJournalAsync(IUnitOfWorkScope scope, Guid collectionId, Guid journalEntryId, CancellationToken cancellationToken)
     {
         await using NpgsqlCommand cmd = ((PostgresUnitOfWorkScope)scope).Command("UPDATE ar.collection SET journal_entry_id = $2 WHERE id = $1");

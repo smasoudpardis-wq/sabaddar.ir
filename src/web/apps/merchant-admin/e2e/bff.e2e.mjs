@@ -1017,6 +1017,51 @@ try {
   await page.goto(BFF);
   await page.getByTestId('logout').waitFor();
 
+  // PT01–PT04 US-145 (CUS-007, CUS-010, CRD-009, AT-313): the customer portal is its own app (:3100). The customer's token is minted here with the
+  // run's throw-away key (the SMS code is never logged) and held, as the real sign-in does, in an HttpOnly cookie.
+  const PORTAL = 'http://127.0.0.1:3100';
+  const pt_b64u = (x) => Buffer.from(x).toString('base64url');
+  const pt_mint = (sub) => {
+    const now = Math.floor(Date.now() / 1000);
+    const head = pt_b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT' })), pay = pt_b64u(JSON.stringify({ sub, iss: 'retailcloud-customer', aud: 'customer-api', iat: now, nbf: now, exp: now + 600 }));
+    return `${head}.${pay}.${createHmac('sha256', Buffer.from(process.env.CUSTOMER_DEV_KEY, 'base64')).update(`${head}.${pay}`).digest('base64url')}`;
+  };
+  const pt_E4 = '0194f000-0000-7000-8000-0000000000e4', pt_E1 = '0194f000-0000-7000-8000-0000000000e1', pt_E6 = '0194f000-0000-7000-8000-0000000000e6';
+  const portalCtx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+  const ptl = await portalCtx.newPage();
+  await ptl.goto(PORTAL);
+  await ptl.getByTestId('portal-phone').waitFor();
+  check('PT01', 'without a session the portal asks for the phone number and shows nothing else',
+    (await ptl.getByTestId('portal-send-code').count()) === 1 && (await ptl.getByTestId('portal-credit').count()) === 0 && (await ptl.request.get(`${PORTAL}/bff/receipts`)).status() === 401);
+  await portalCtx.addCookies([{ name: 'rc_cust', value: pt_mint(pt_E4), url: PORTAL, httpOnly: true, sameSite: 'Strict' }]);
+  await ptl.goto(PORTAL);
+  await ptl.getByTestId('portal-store').first().waitFor();
+  await ptl.getByTestId('portal-credit').first().waitFor();
+  const pt_owed = (await ptl.getByTestId('portal-outstanding').first().textContent()) ?? '';
+  await ptl.getByTestId('portal-receipts').waitFor();
+  const pt_rows = await ptl.getByTestId('portal-receipt-link').count();
+  await shot(ptl, 'portal-home');
+  check('PT02', 'the customer sees their store, what they owe it and the invoices issued to them', pt_owed.length > 0 && pt_owed !== '۰' && pt_rows >= 1, `${pt_owed} | ${pt_rows} invoice(s)`);
+  await ptl.getByTestId('portal-receipt-link').first().click();
+  await ptl.getByTestId('receipt').waitFor();
+  const pt_invoice = (await ptl.getByTestId('receipt-credit').textContent().catch(() => '')) ?? '';
+  await shot(ptl, 'portal-receipt');
+  check('PT03', 'an invoice opens in full, with the part that went on credit and its due date', pt_invoice.includes('نسیه') && pt_invoice.includes('سررسید'), pt_invoice);
+  await ptl.goto(PORTAL);
+  await ptl.getByTestId('portal-qr').click();
+  await ptl.getByTestId('portal-qr-image').waitFor();
+  const pt_a11y = await ptl.evaluate(auditInPage);
+  // another customer's token reaches nothing of theirs; no cookie reaches nothing at all
+  const pt_saleId = (await ptl.getByTestId('portal-receipt-link').first().getAttribute('href')).split('/').pop();
+  const pt_other = await portalCtx.request.get(`${PORTAL}/bff/memberships/${pt_E6}/receipts/${pt_saleId}`, { headers: { cookie: `rc_cust=${pt_mint(pt_E1)}` } });
+  const pt_otherCredit = await portalCtx.request.get(`${PORTAL}/bff/memberships/${pt_E6}/credit`, { headers: { cookie: `rc_cust=${pt_mint(pt_E1)}` } });
+  check('PT04', 'the QR shows, the page passes the accessibility rules, and another customer cannot reach this one\'s pt_invoice or credit',
+    (await ptl.getByTestId('portal-qr-image').count()) === 1 && pt_a11y.length === 0 && pt_other.status() === 404 && pt_otherCredit.status() === 404, `${pt_other.status()} ${pt_otherCredit.status()} ${JSON.stringify(pt_a11y).slice(0, 200)}`);
+  await ptl.getByTestId('portal-logout').click();
+  await ptl.getByTestId('portal-phone').waitFor();
+  check('PT05', 'signing out removes the session at once', (await ptl.request.get(`${PORTAL}/bff/me`)).status() === 401);
+  await portalCtx.close();
+
   // SM01–SM02 US-152: the store signs its SMS with its own name and signature; the preview follows, a link is refused (NOT-009, AT-147)
   await page.goto(`${BFF}/sms-templates`);
   await page.getByTestId('tpl-receipt').waitFor();

@@ -1325,6 +1325,74 @@ customerApi.MapDelete("/memberships/{membershipId:guid}", async (Guid membership
     })
     .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy);
 
+// ---------------- US-145 / CUS-010, CRD-009: the customer sees their own invoices and credit, store by store. Only memberships they hold
+// (see ListAsync) are reachable; anything else is a 404, never a 403, so ids do not leak.
+async Task<MembershipRef?> OwnMembershipAsync(HttpContext http, IUnitOfWork uow, Guid membershipId, CancellationToken ct)
+{
+    if (http.RequestServices.GetService<IMemberships>() is not { } memberships) return null;
+    if (!Guid.TryParse(http.User.FindFirst("sub")?.Value, out Guid customerId)) return null;
+    return (await uow.ExecuteWithoutTenantAsync(null, (s, c) => memberships.ListAsync(s, customerId, c), ct)).FirstOrDefault(m => m.MembershipId == membershipId);
+}
+
+customerApi.MapGet("/memberships/{membershipId:guid}/credit", async (Guid membershipId, IUnitOfWork uow, ICreditLedger ledger, ITenantProfileQuery profiles, HttpContext http, CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<IMemberships>() is null) return CustomerAuthOff(http);
+        if (await OwnMembershipAsync(http, uow, membershipId, ct) is not { } mine) return Problems.NotFound(http);
+        TenantProfile profile = (await profiles.GetAsync(new TenantId(mine.TenantId), ct))!;
+        DateTimeOffset now = http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
+        DateOnly today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById(profile.TimeZone)).DateTime);
+        CreditSummary? sum = await uow.ExecuteAsync(new FixedTenantContext(new TenantId(mine.TenantId)), (s, c) => ledger.SummaryAsync(s, membershipId, today, c), ct);
+        if (sum is null) return Problems.NotFound(http);
+        return Results.Ok(new
+        {
+            storeName = mine.StoreName, outstanding = sum.Outstanding.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            overdue = sum.Overdue.ToString(System.Globalization.CultureInfo.InvariantCulture), nextDueDate = sum.NextDueDate,
+            advance = sum.Advance.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            openCharges = sum.OpenCharges.Select(x => new
+            {
+                chargeId = x.ChargeId, invoiceNo = x.InvoiceNo, amount = x.Amount.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                open = x.Open.ToString(System.Globalization.CultureInfo.InvariantCulture), dueDate = x.DueDate,
+            }),
+        });
+    })
+    .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy);
+
+customerApi.MapGet("/receipts", async (Guid? membershipId, IUnitOfWork uow, ISales sales, HttpContext http, CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<IMemberships>() is not { } memberships) return CustomerAuthOff(http);
+        if (!Guid.TryParse(http.User.FindFirst("sub")?.Value, out Guid customerId)) return Problems.Create(http, StatusCodes.Status401Unauthorized, "invalid-token", "Not signed in");
+        IReadOnlyList<MembershipRef> mine = await uow.ExecuteWithoutTenantAsync(null, (s, c) => memberships.ListAsync(s, customerId, c), ct);
+        if (membershipId is { } only) mine = [.. mine.Where(m => m.MembershipId == only)];
+        var items = new List<(DateTimeOffset At, object Row)>();
+        foreach (MembershipRef m in mine)
+        {
+            IReadOnlyList<CustomerSale> list = await uow.ExecuteAsync(new FixedTenantContext(new TenantId(m.TenantId)), (s, c) => sales.ForCustomerAsync(s, m.MembershipId, 50, c), ct);
+            items.AddRange(list.Select(x => (x.FinalizedAt, (object)new
+            {
+                saleId = x.SaleId, membershipId = m.MembershipId, storeName = m.StoreName, invoiceNo = x.InvoiceNo,
+                total = x.Total.ToString(System.Globalization.CultureInfo.InvariantCulture), finalizedAt = x.FinalizedAt,
+            })));
+        }
+
+        return Results.Ok(new { items = items.OrderByDescending(x => x.At).Select(x => x.Row) });
+    })
+    .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy);
+
+customerApi.MapGet("/memberships/{membershipId:guid}/receipts/{saleId:guid}", async (Guid membershipId, Guid saleId, IUnitOfWork uow, ISales sales, HttpContext http, CancellationToken ct) =>
+    {
+        if (http.RequestServices.GetService<IMemberships>() is null) return CustomerAuthOff(http);
+        if (await OwnMembershipAsync(http, uow, membershipId, ct) is not { } mine) return Problems.NotFound(http);
+        return await uow.ExecuteAsync(new FixedTenantContext(new TenantId(mine.TenantId)), async (s, c) =>
+        {
+            IReadOnlyList<CustomerSale> list = await sales.ForCustomerAsync(s, membershipId, 1000, c);
+            if (list.All(x => x.SaleId != saleId)) return Problems.NotFound(http);
+            if (await sales.GetAsync(s, saleId, c) is not { Status: "Finalized" } sale) return Problems.NotFound(http);
+            ReceiptSnapshot snap = (await sales.ReceiptSnapshotAsync(s, sale.Id, c))!;
+            return Results.Ok(await SaleReceiptJson(s, http, mine.TenantId, sale, snap, c));
+        }, ct);
+    })
+    .RequireAuthorization(ServiceCollectionExtensions.CustomerPolicy);
+
 // ---------------- US-146 / CUS-008: the person proves the second number too, then both identities are one. The code of the second number is asked
 // for here (same limits as signing in); the first number is proved by the session they are signed in with.
 customerApi.MapPost("/me/merge/otp", async (PortalOtpStartInput body, IUnitOfWork uow, HttpContext http, CancellationToken ct) =>

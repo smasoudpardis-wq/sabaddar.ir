@@ -121,6 +121,9 @@ public interface ICreditLedger
     Task<CollectResult> CollectAsync(IUnitOfWorkScope scope, Guid accountId, long amount, string method, string? referenceNo, Guid? shiftId, Guid? paymentId,
         IReadOnlyList<ManualAllocation>? manual, Guid by, CancellationToken cancellationToken);
 
+    /// <summary>CRD-009: what the customer sees of their own account in this store: what is owed, what is late, the next due date and the open invoices; null without an account.</summary>
+    Task<CreditSummary?> SummaryAsync(IUnitOfWorkScope scope, Guid tenantCustomerId, DateOnly today, CancellationToken cancellationToken);
+
     /// <summary>The entry that posted the collection, attached once.</summary>
     Task AttachJournalAsync(IUnitOfWorkScope scope, Guid collectionId, Guid journalEntryId, CancellationToken cancellationToken);
 
@@ -141,6 +144,10 @@ public interface ICreditLedger
 
     Task AttachWriteOffJournalAsync(IUnitOfWorkScope scope, Guid writeOffId, Guid journalEntryId, CancellationToken cancellationToken);
 }
+
+public sealed record OpenChargeView(Guid ChargeId, string InvoiceNo, long Amount, long Open, DateOnly DueDate);
+
+public sealed record CreditSummary(long Outstanding, long Overdue, DateOnly? NextDueDate, long Advance, IReadOnlyList<OpenChargeView> OpenCharges);
 
 public sealed record AgingRow(Guid AccountId, string MaskedName, long Bucket0To30, long Bucket31To60, long Bucket61To90, long BucketOver90)
 {

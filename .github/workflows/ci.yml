@@ -163,6 +163,9 @@ jobs:
       - name: Build BFF
         working-directory: src/web/apps/merchant-admin
         run: npm ci --no-audit --no-fund && npm run typecheck && npm run build
+      - name: Build customer portal (US-145)
+        working-directory: src/web/apps/customer-portal
+        run: npm ci --no-audit --no-fund && npm run typecheck && npm run build
       - name: Install Playwright
         run: mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1.48.2 >/dev/null && npx playwright install --with-deps chromium >/dev/null
       - name: Wait for Keycloak

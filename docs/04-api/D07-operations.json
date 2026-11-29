@@ -2286,6 +2286,20 @@
   "idempotent": false
  },
  {
+  "operationId": "portalGetReceipt",
+  "method": "GET",
+  "path": "/c/memberships/{membershipId}/receipts/{saleId}",
+  "permission": null,
+  "allowedWhenReadOnly": false,
+  "scope": null,
+  "pathParams": [
+   "membershipId",
+   "saleId"
+  ],
+  "bodyProps": null,
+  "idempotent": false
+ },
+ {
   "operationId": "portalGetCredit",
   "method": "GET",
   "path": "/c/memberships/{membershipId}/credit",

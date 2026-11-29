@@ -407,4 +407,50 @@ public sealed class CreditSaleTests : IClassFixture<ApiFactory>, IAsyncLifetime
 
     private async Task<string> OnHand(Guid variant) =>
         (await Body(await As("owner", false).GetAsync($"/api/v1/inventory/balances?variantId={variant}&warehouseId={_w1}"))).GetProperty("items")[0].GetProperty("onHand").GetString()!;
+
+    [DbFact]
+    public async Task AT313_a_customer_sees_their_own_invoices_and_credit_and_nobody_elses()
+    {
+        await Product("CR-P", "100000", "100", "50000");
+        await OpenShift("cashier", _r1);
+        var me = await NewPersonAsync();
+        var other = await NewPersonAsync();
+        Guid mine = await MemberAsync(me), theirs = await MemberAsync(other);
+        foreach ((Guid m, string name) in new[] { (mine, "من"), (theirs, "دیگری") })
+        {
+            Assert.Equal(HttpStatusCode.Created, (await Idem(As("owner", false), "/api/v1/credit-accounts", new
+            {
+                tenantCustomerId = m, creditLimit = "5000000", creditIdentity = new { type = "Individual", fullName = name, nationalId = NationalCode() },
+            })).StatusCode);
+        }
+
+        JsonElement cart = await CartFor("cashier", _r1, mine, "CR-P");
+        Assert.Equal(HttpStatusCode.OK, (await Tender("cashier", cart, "CustomerCredit", Total(cart))).StatusCode);
+        JsonElement done = await Body(await FinalizeCurrent("cashier", cart));
+        Guid saleId = done.GetProperty("id").GetGuid();
+        JsonElement theirCart = await CartFor("cashier", _r1, theirs, "CR-P");
+        Assert.Equal(HttpStatusCode.OK, (await Tender("cashier", theirCart, "CustomerCredit", Total(theirCart))).StatusCode);
+        Guid theirSale = (await Body(await FinalizeCurrent("cashier", theirCart))).GetProperty("id").GetGuid();
+
+        Guid membership = (await Body(await me.Client.GetAsync("/api/v1/c/memberships"))).GetProperty("items")[0].GetProperty("membershipId").GetGuid();
+        JsonElement credit = await Body(await me.Client.GetAsync($"/api/v1/c/memberships/{membership}/credit"));
+        Assert.Equal("110000", credit.GetProperty("outstanding").GetString());
+        Assert.Equal("0", credit.GetProperty("overdue").GetString());
+        Assert.Equal(1, credit.GetProperty("openCharges").GetArrayLength());
+        Assert.Equal("110000", credit.GetProperty("openCharges")[0].GetProperty("open").GetString());
+        Assert.NotEqual(JsonValueKind.Null, credit.GetProperty("nextDueDate").ValueKind);
+
+        JsonElement receipts = (await Body(await me.Client.GetAsync("/api/v1/c/receipts"))).GetProperty("items");
+        Assert.Equal(saleId, Assert.Single(receipts.EnumerateArray()).GetProperty("saleId").GetGuid());
+        HttpResponseMessage detail = await me.Client.GetAsync($"/api/v1/c/memberships/{membership}/receipts/{saleId}");
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        Assert.Equal("110000", (await Body(detail)).GetProperty("totals").GetProperty("total").GetString());
+
+        // someone else's invoice, someone else's membership, and no token at all
+        Assert.Equal(HttpStatusCode.NotFound, (await me.Client.GetAsync($"/api/v1/c/memberships/{membership}/receipts/{theirSale}")).StatusCode);
+        Guid otherMembership = (await Body(await other.Client.GetAsync("/api/v1/c/memberships"))).GetProperty("items")[0].GetProperty("membershipId").GetGuid();
+        Assert.Equal(HttpStatusCode.NotFound, (await me.Client.GetAsync($"/api/v1/c/memberships/{otherMembership}/credit")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await me.Client.GetAsync($"/api/v1/c/memberships/{otherMembership}/receipts/{theirSale}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _factory.CreateClient().GetAsync("/api/v1/c/receipts")).StatusCode);
+    }
 }

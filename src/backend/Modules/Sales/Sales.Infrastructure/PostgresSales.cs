@@ -300,6 +300,23 @@ public sealed class PostgresSales : ISales
         return await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<CustomerSale>> ForCustomerAsync(IUnitOfWorkScope scope, Guid membershipId, int limit, CancellationToken cancellationToken)
+    {
+        await using NpgsqlCommand cmd = ((PostgresUnitOfWorkScope)scope).Command(
+            "SELECT id, invoice_no, finalized_at, total FROM sales.sale WHERE status = 'Finalized' AND tenant_customer_id IN " +
+            "(SELECT $1::uuid UNION SELECT old_membership_id FROM cid.membership_alias WHERE new_membership_id = $1) ORDER BY finalized_at DESC, id LIMIT $2");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = membershipId });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = limit });
+        var list = new List<CustomerSale>();
+        await using NpgsqlDataReader r = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await r.ReadAsync(cancellationToken))
+        {
+            list.Add(new CustomerSale(r.GetGuid(0), r.GetString(1), new DateTimeOffset(r.GetDateTime(2).ToUniversalTime()), r.GetInt64(3)));
+        }
+
+        return list;
+    }
+
     public async Task<(Guid TenantId, Guid SaleId)?> ReceiptLinkTargetAsync(IUnitOfWorkScope scope, byte[] tokenHash, CancellationToken cancellationToken)
     {
         await using NpgsqlCommand cmd = ((PostgresUnitOfWorkScope)scope).Command("SELECT tenant_id, sale_id FROM sales.receipt_link_target($1)");
