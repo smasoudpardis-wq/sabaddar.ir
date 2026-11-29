@@ -1016,7 +1016,11 @@ v1.MapGet("/credit-accounts/{creditAccountId:guid}/statement", async (Guid credi
             ? Problems.NotFound(http)
             : Results.Ok(new
             {
-                items = lines.Select(l => new { date = l.At, l.Type, l.Reference, debit = Money(l.Debit), credit = Money(l.Credit), balance = Money(l.Balance), dueDate = l.DueDate }),
+                items = lines.Select(l => new
+                {
+                    date = l.At, l.Type, l.Reference, debit = Money(l.Debit), credit = Money(l.Credit), balance = Money(l.Balance), dueDate = l.DueDate,
+                    chargeId = l.ChargeId, openAmount = l.OpenAmount is { } o ? Money(o) : null,
+                }),
             });
     })
     .RequirePermission(Permissions.ReceivablesCollect);

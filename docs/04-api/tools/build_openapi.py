@@ -486,7 +486,8 @@ schema("Collection", id="uuid", amount="money", allocations=[{"chargeId": "uuid"
 schema("AgingRow", creditAccountId="uuid", maskedName="str", bucket0to30="money", bucket31to60="money",
        bucket61to90="money", bucketOver90="money", total="money")
 schema("StatementLine", date="dt", type=("enum", ["Charge", "Collection", "CreditNote", "WriteOff", "Adjustment"]),
-       reference="str", debit="money", credit="money", balance="money", dueDate="date?")
+       reference="str", debit="money", credit="money", balance="money", dueDate="date?",
+       **{"chargeId?": ("desc", "uuid", "A Charge line: the invoice, to name it in a write-off"), "openAmount?": ("desc", "money", "A Charge line: what is still owed of it now")})
 schema("CreditPolicy", **{"autoBlockDays?": ("desc", "int", "1-365: suspend an account whose invoice is this many days past its due date; absent = off (CRD-008)"),
        "remindBeforeDays?": ("desc", "int", "1-30: remind the customer when an invoice is this near its due date; absent = off (CRD-007)"),
        "remindAfterDays?": ("desc", "int", "1-90: and again once it is this many days late; absent = off")})

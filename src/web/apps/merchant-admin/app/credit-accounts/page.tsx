@@ -7,7 +7,7 @@ type Account = {
   paymentTermDays: number; blockOnOverdue: boolean; status: string; oldestOverdueDueDate: string | null; version: number;
 };
 type AgingRow = { creditAccountId: string; maskedName: string; bucket0to30: string; bucket31to60: string; bucket61to90: string; bucketOver90: string; total: string };
-type Line = { date: string; type: string; reference: string; debit: string; credit: string; balance: string; dueDate: string | null };
+type Line = { date: string; type: string; reference: string; debit: string; credit: string; balance: string; dueDate: string | null; chargeId: string | null; openAmount: string | null };
 type Found = { result: string; tenantCustomerId?: string; maskedName?: string };
 
 const rial = (v: string) => Number(v).toLocaleString('fa-IR');
@@ -27,6 +27,9 @@ const ERRORS: Record<string, string> = {
   'no-open-shift': 'برای دریافت نقد ابتدا شیفت خود را باز کنید؛ پول در کشوی همان شیفت ثبت می‌شود.',
   'duplicate-reference': 'این شماره‌ی رسید کارتخوان امروز قبلاً ثبت شده است.',
   'shift-not-open': 'شیفت باز نیست.',
+  'sod-violation': 'مدیری که این حساب را ساخته یا سقفش را داده نمی‌تواند سوخت مطالباتش را تأیید کند.',
+  'nothing-owed': 'این فاکتورها قبلاً تسویه شده‌اند.',
+  'balance-changed': 'مانده‌ی این فاکتورها عوض شده است؛ دوباره درخواست دهید.',
 };
 
 /**
@@ -45,6 +48,7 @@ export default function CreditAccountsPage() {
   const [pay, setPay] = useState<Record<string, { amount: string; method: string; reference: string }>>({});
   const [aging, setAging] = useState<AgingRow[] | null>(null);
   const [statement, setStatement] = useState<{ id: string; lines: Line[] } | null>(null);
+  const [writeOff, setWriteOff] = useState<{ chosen: string[]; reason: string; ask: { approvalId: string; key: string; body: string; total: string } | null; done: string | null }>({ chosen: [], reason: '', ask: null, done: null });
   const [received, setReceived] = useState<{ id: string; advance: string; invoices: number } | null>(null);
   const [raise, setRaise] = useState<{ id: string; approvalId: string; body: Record<string, unknown>; value: string } | null>(null);
 
@@ -59,8 +63,34 @@ export default function CreditAccountsPage() {
   }
   useEffect(() => { void load(); void loadAging(); }, []);
 
+  async function sendWriteOff(body: string, key: string, approvalId?: string) {
+    setError('');
+    const headers: Record<string, string> = { 'content-type': 'application/json', 'x-csrf-token': csrf(), 'idempotency-key': key };
+    const r = await fetch('/bff/receivables/write-offs', { method: 'POST', headers, body: JSON.stringify({ ...JSON.parse(body), approvalId }) });
+    const p = await r.clone().json().catch(() => null) as { code?: string; approvalRequestId?: string; amount?: string; context?: { value?: string } } | null;
+    if (r.status === 201) {
+      setWriteOff({ chosen: [], reason: '', ask: null, done: p?.amount ?? '0' });
+      void load(); void loadAging();
+      if (statement) { const a = items?.find((x) => x.id === statement.id); if (a) void openStatement(a); }
+      return;
+    }
+    if (p?.code === 'approval-required' && p.approvalRequestId) {
+      setWriteOff((w) => ({ ...w, ask: { approvalId: p.approvalRequestId!, key, body, total: p.context?.value ?? '0' }, done: null }));
+      if (approvalId) setError('approval-not-yet');
+      return;
+    }
+    setError(await codeOf(r));
+  }
+
+  function requestWriteOff(e: React.FormEvent) {
+    e.preventDefault();
+    if (writeOff.chosen.length === 0) return;
+    void sendWriteOff(JSON.stringify({ chargeIds: writeOff.chosen, reason: writeOff.reason.trim() }), crypto.randomUUID().replace(/-/g, ''));
+  }
+
   async function openStatement(a: Account) {
     setError('');
+    setWriteOff((w) => ({ ...w, chosen: [], ask: null }));
     const r = await fetch(`/bff/credit-accounts/${a.id}/statement`, { cache: 'no-store' });
     if (!r.ok) return setError(await codeOf(r));
     setStatement({ id: a.id, lines: (await r.json()).items });
@@ -230,17 +260,37 @@ export default function CreditAccountsPage() {
           <h2>صورت‌حساب (۳۰ روز اخیر)</h2>
           {statement.lines.length === 0 ? <p data-testid="statement-empty">حرکتی در این بازه نیست.</p> : (
             <table data-testid="statement">
-              <thead><tr><th>تاریخ</th><th>شرح</th><th>مرجع</th><th>بدهکار</th><th>بستانکار</th><th>مانده</th><th>سررسید</th></tr></thead>
+              <thead><tr><th>سوخت</th><th>تاریخ</th><th>شرح</th><th>مرجع</th><th>بدهکار</th><th>بستانکار</th><th>مانده</th><th>سررسید</th><th>باز</th></tr></thead>
               <tbody>
                 {statement.lines.map((l, i) => (
                   <tr key={i}>
+                    <td>{l.chargeId && l.openAmount && l.openAmount !== '0' ? (
+                      <input type="checkbox" aria-label="انتخاب برای سوخت" data-testid={`wo-pick-${l.chargeId}`} checked={writeOff.chosen.includes(l.chargeId)}
+                        onChange={(e) => setWriteOff((w) => ({ ...w, chosen: e.target.checked ? [...w.chosen, l.chargeId!] : w.chosen.filter((x) => x !== l.chargeId) }))} />
+                    ) : null}</td>
                     <td>{new Date(l.date).toLocaleDateString('fa-IR')}</td><td>{LINE[l.type] ?? l.type}</td><td>{l.reference}</td>
                     <td>{rial(l.debit)}</td><td>{rial(l.credit)}</td><td>{rial(l.balance)}</td><td>{l.dueDate ? new Date(l.dueDate).toLocaleDateString('fa-IR') : ''}</td>
+                    <td>{l.openAmount ? rial(l.openAmount) : ''}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
+          {statement.lines.some((l) => l.chargeId && l.openAmount && l.openAmount !== '0') && (
+            <form onSubmit={requestWriteOff} data-testid="wo-form">
+              <h3>سوخت مطالبات</h3>
+              <p>فاکتورهای انتخاب‌شده با تأیید مدیر دیگری (که حساب را نساخته و سقف نداده باشد) از بدهی مشتری حذف و هزینه‌ی مطالبات مشکوک‌الوصول می‌شود.</p>
+              <label>دلیل <input required minLength={3} maxLength={500} value={writeOff.reason} onChange={(e) => setWriteOff({ ...writeOff, reason: e.target.value })} data-testid="wo-reason" /></label>{' '}
+              <button type="submit" style={{ minHeight: 44 }} disabled={writeOff.chosen.length === 0} data-testid="wo-submit">درخواست سوخت ({writeOff.chosen.length.toLocaleString('fa-IR')} فاکتور)</button>
+            </form>
+          )}
+          {writeOff.ask && (
+            <p role="status" data-testid="wo-pending">
+              سوخت {rial(writeOff.ask.total)} ریال تأیید مدیر دیگری می‌خواهد (<a href="/approvals">تأییدها</a>).{' '}
+              <button type="button" style={{ minHeight: 44 }} data-testid="wo-retry" onClick={() => void sendWriteOff(writeOff.ask!.body, writeOff.ask!.key, writeOff.ask!.approvalId)}>تأیید شد؛ ثبت سوخت</button>
+            </p>
+          )}
+          {writeOff.done && <p role="status" data-testid="wo-done">سوخت {rial(writeOff.done)} ریال ثبت شد.</p>}
         </>
       )}
       {aging && (

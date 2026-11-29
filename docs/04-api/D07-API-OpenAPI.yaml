@@ -14871,6 +14871,13 @@ components:
           - string
           - 'null'
           format: date
+        chargeId:
+          type: string
+          format: uuid
+          description: 'A Charge line: the invoice, to name it in a write-off'
+        openAmount:
+          $ref: '#/components/schemas/Money'
+          description: 'A Charge line: what is still owed of it now'
       required:
       - date
       - type

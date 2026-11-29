@@ -148,7 +148,7 @@ public sealed record AgingRow(Guid AccountId, string MaskedName, long Bucket0To3
 }
 
 /// <summary>One movement of the customer's ledger; <see cref="Balance"/> is what is owed after it.</summary>
-public sealed record StatementLine(DateTimeOffset At, string Type, string Reference, long Debit, long Credit, long Balance, DateOnly? DueDate);
+public sealed record StatementLine(DateTimeOffset At, string Type, string Reference, long Debit, long Credit, long Balance, DateOnly? DueDate, Guid? ChargeId = null, long? OpenAmount = null);
 
 public enum WriteOffOutcome
 {

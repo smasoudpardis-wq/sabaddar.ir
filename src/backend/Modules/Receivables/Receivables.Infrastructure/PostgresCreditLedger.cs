@@ -229,7 +229,7 @@ public sealed class PostgresCreditLedger : ICreditLedger
 
         var lines = new List<StatementLine>();
         await using NpgsqlCommand cmd = s.Command(
-            "SELECT e.recorded_at, e.entry_type, e.sign, e.amount, e.due_date, " +
+            "SELECT e.recorded_at, e.entry_type, e.sign, e.amount, e.due_date, e.id, e.open_amount, " +
             "coalesce(CASE e.entry_type WHEN 'Charge' THEN (SELECT sl.invoice_no FROM sales.sale sl WHERE sl.id = e.source_id AND e.source_type = 'Sale') " +
             "WHEN 'Collection' THEN (SELECT coalesce(c.reference_no, c.method) FROM ar.collection c WHERE c.id = e.source_id) " +
             "WHEN 'WriteOff' THEN (SELECT w.reason FROM ar.write_off w WHERE w.id = e.source_id) END, '') " +
@@ -243,8 +243,9 @@ public sealed class PostgresCreditLedger : ICreditLedger
             long amount = r.GetInt64(3);
             bool debit = r.GetInt16(2) > 0;
             balance += debit ? amount : -amount;
-            lines.Add(new StatementLine(new DateTimeOffset(r.GetDateTime(0).ToUniversalTime()), r.GetString(1), r.GetString(5), debit ? amount : 0, debit ? 0 : amount, balance,
-                r.IsDBNull(4) ? null : DateOnly.FromDateTime(r.GetDateTime(4))));
+            lines.Add(new StatementLine(new DateTimeOffset(r.GetDateTime(0).ToUniversalTime()), r.GetString(1), r.GetString(7), debit ? amount : 0, debit ? 0 : amount, balance,
+                r.IsDBNull(4) ? null : DateOnly.FromDateTime(r.GetDateTime(4)),
+                r.GetString(1) == "Charge" ? r.GetGuid(5) : null, r.IsDBNull(6) ? null : r.GetInt64(6)));
         }
 
         return lines;

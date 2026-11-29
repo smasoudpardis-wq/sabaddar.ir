@@ -322,6 +322,10 @@ public sealed class ArrearsTests : IClassFixture<ApiFactory>, IAsyncLifetime
         Assert.Equal(("1000000", "0"), (lines[0].GetProperty("debit").GetString()!, lines[0].GetProperty("credit").GetString()!));
         Assert.Equal(("0", "400000", "STMT00001"), (lines[1].GetProperty("debit").GetString()!, lines[1].GetProperty("credit").GetString()!, lines[1].GetProperty("reference").GetString()!));
         Assert.Equal(Day(-3), lines[0].GetProperty("dueDate").GetString());
+        // a Charge line names its invoice and what is still open of it (to pick it for a write-off); a collection line does not
+        Assert.Equal("600000", lines[0].GetProperty("openAmount").GetString());
+        Assert.NotEqual(Guid.Empty, lines[0].GetProperty("chargeId").GetGuid());
+        Assert.Equal(JsonValueKind.Null, lines[1].GetProperty("chargeId").ValueKind);
 
         // a range after the movements has none, and a year is the longest range
         string later = Uri.EscapeDataString(DateTimeOffset.UtcNow.AddMinutes(10).ToString("o", CultureInfo.InvariantCulture));

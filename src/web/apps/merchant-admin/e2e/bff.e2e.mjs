@@ -1003,6 +1003,16 @@ try {
   check('CR01', 'the customer is found by code and attached, the credit left is shown, and the invoice is issued on credit with its due date',
     crdStatus === 201 && posCustomer.includes('***') && posAvailable.length > 0 && posDue.includes('نسیه') && posDue.includes('سررسید'), `${crdStatus} | ${posCustomer} | ${posAvailable} | ${posDue.slice(0, 80)}`);
   await page.getByTestId('pos-next').click();
+  // WO01 US-124: from the customer's statement the open invoice is picked and a write-off asked for: it waits for another manager (the owner who set the
+  // account up could never approve it, SoD-02) and nothing is written off meanwhile (CRD-010)
+  await page.goto(`${BFF}/credit-accounts`);
+  await page.locator('tr', { hasText: 'ع***' }).locator('[data-testid^="credit-statement-"]').click();
+  await page.locator('[data-testid^="wo-pick-"]').first().check();
+  await page.getByTestId('wo-reason').fill('مشتری ناپدید شد');
+  await page.getByTestId('wo-submit').click();
+  await page.getByTestId('wo-pending').waitFor();
+  const woRows = ((await page.getByTestId('statement').textContent()) ?? '');
+  check('WO01', 'the open invoice is picked on the statement and the write-off waits for another manager; the debt is still there', woRows.includes('۲۴۷٬۵۰۰'), woRows.slice(0, 120));
 
   await page.goto(BFF);
   await page.getByTestId('logout').waitFor();
