@@ -782,7 +782,7 @@ try {
   await page.getByTestId('key-status-فروشگاه اینترنتی آزمایشی').filter({ hasText: 'فعال' }).waitFor();
   const listedKeys = (await page.getByTestId('keys').textContent()) ?? '';
   check('IK01', 'a key is shown once at creation and the list shows only its public prefix (INT-001)',
-    /^rck_[a-z0-9]{10}_[A-Za-z0-9_-]{40,}$/.test(partnerKey) && !listedKeys.includes(partnerKey.split('_')[2]), partnerKey.slice(0, 15));
+    /^rck_[a-z0-9]{10}_[A-Za-z0-9_-]{40,}$/.test(partnerKey) && !listedKeys.includes(partnerKey.split('_').slice(2).join('_')), partnerKey.slice(0, 15));
   const partnerGet = (path, key) => page.request.get(`http://127.0.0.1:5080/api/v1/partner${path}`, { headers: { 'X-Api-Key': key } });
   const pp = await partnerGet('/catalog/products', partnerKey);
   const pb = await partnerGet('/inventory/balances', partnerKey);
