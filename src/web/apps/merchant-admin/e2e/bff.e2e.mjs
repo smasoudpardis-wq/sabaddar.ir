@@ -968,7 +968,42 @@ try {
   await shot(page, 'credit-policy');
   await page.goto(`${BFF}/credit-accounts`);
   await page.getByTestId('credit-code').waitFor();
-  await shot(page, 'credit-accounts');
+  await shot(page, 'credit-accounts');  // CR01 US-122: at the register the customer is found by their public code, attached, and the bill goes on their credit; the invoice shows
+  // the credit and its due date (CRD-002, BR-082). The device is paired again (it was released earlier) and the account is made through the panel's own API.
+  await page.goto(`${BFF}/terminals`);
+  await page.getByTestId('issue-code').click();
+  await page.fill('input[name=pairingCode]', (await page.getByTestId('pairing-code').textContent()).trim());
+  await page.fill('input[name=deviceName]', 'صندوق-نسیه');
+  await page.getByTestId('pair-submit').click();
+  await page.getByTestId('this-device').filter({ hasText: 'ثبت‌شده است' }).waitFor();
+  await page.goto(`${BFF}/pos`);
+  await page.getByTestId('pos-ready').or(page.getByTestId('pos-open-submit')).first().waitFor();
+  if (await page.getByTestId('pos-open-submit').isVisible()) { await page.getByTestId('pos-open-submit').click(); await page.getByTestId('pos-ready').waitFor(); }
+  const crdStatus = await page.evaluate(async () => {
+    const token = document.cookie.split('; ').find((c) => c.startsWith('rc_csrf=') || c.startsWith('__Host-rc_csrf='))?.split('=')[1] ?? '';
+    const h = { 'content-type': 'application/json', 'x-csrf-token': token };
+    const found = await (await fetch('/bff/customers/identify', { method: 'POST', headers: h, body: JSON.stringify({ publicCode: 'CU-E2ECRD24' }) })).json();
+    const r = await fetch('/bff/credit-accounts', { method: 'POST', headers: { ...h, 'idempotency-key': crypto.randomUUID().replace(/-/g, '') },
+      body: JSON.stringify({ tenantCustomerId: found.tenantCustomerId, creditLimit: '5000000', creditIdentity: { type: 'Individual', fullName: 'علی کریمی', nationalId: '0013542419' } }) });
+    return r.status;
+  });
+  await page.locator('h1').click();
+  await page.keyboard.type('4006381333931');
+  await page.keyboard.press('Enter');
+  await page.locator('[data-testid="pos-lines"] [data-sku="E2E-COLA"]').waitFor();
+  await page.getByTestId('pos-customer-code').fill('CU-E2ECRD24');
+  await page.getByTestId('pos-customer-find').click();
+  await page.getByTestId('pos-customer-attach').click();
+  const posCustomer = ((await page.getByTestId('pos-customer-name').textContent()) ?? '');
+  const posAvailable = ((await page.getByTestId('pos-credit-available').textContent()) ?? '');
+  await page.getByTestId('pos-credit-submit').click();
+  await page.getByTestId('pos-finalize').click();
+  await page.getByTestId('pos-finalized').waitFor();
+  const posDue = ((await page.getByTestId('pos-finalized').textContent()) ?? '');
+  check('CR01', 'the customer is found by code and attached, the credit left is shown, and the invoice is issued on credit with its due date',
+    crdStatus === 201 && posCustomer.includes('***') && posAvailable.length > 0 && posDue.includes('نسیه') && posDue.includes('سررسید'), `${crdStatus} | ${posCustomer} | ${posAvailable} | ${posDue.slice(0, 80)}`);
+  await page.getByTestId('pos-next').click();
+
   await page.goto(BFF);
   await page.getByTestId('logout').waitFor();
 

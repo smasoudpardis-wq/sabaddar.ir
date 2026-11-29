@@ -146,8 +146,13 @@ SEED_CUSTOMER=$(CUSTOMER_DEV_KEY="$CUSTOMER_DEV_KEY" node -e '
   const sealed = Buffer.concat([nonce, ci.getAuthTag(), enc]);
   const hash = c.createHmac("sha256", key).update("phone\0" + phone).digest();
   console.log(sealed.toString("hex") + " " + hash.toString("hex"))')
+SEED_CUSTOMER2=$(CUSTOMER_DEV_KEY="$CUSTOMER_DEV_KEY" node -e '
+  const c = require("node:crypto"); const key = Buffer.from(process.env.CUSTOMER_DEV_KEY, "base64"); const phone = "+989121110002";
+  const nonce = c.randomBytes(12); const ci = c.createCipheriv("aes-256-gcm", key, nonce); const enc = Buffer.concat([ci.update(phone, "utf8"), ci.final()]);
+  console.log(Buffer.concat([nonce, ci.getAuthTag(), enc]).toString("hex") + " " + c.createHmac("sha256", key).update("phone\0" + phone).digest().toString("hex"))')
 psql -v ON_ERROR_STOP=1 -q -d "$DB" <<SQL
 SET session_replication_role = replica;
+DELETE FROM cid.verified_contact WHERE lookup_hash = decode(split_part('$SEED_CUSTOMER2', ' ', 2), 'hex');
 DELETE FROM ar.credit_policy WHERE tenant_id = '$T1';
 DELETE FROM ar.write_off_charge WHERE tenant_id = '$T1';
 DELETE FROM ar.write_off WHERE tenant_id = '$T1';
@@ -165,6 +170,13 @@ INSERT INTO cid.global_customer (id, public_code) VALUES ('0194f000-0000-7000-80
 INSERT INTO cid.verified_contact (id, global_customer_id, contact_type, value_enc, lookup_hash, verified_at)
   VALUES ('0194f000-0000-7000-8000-0000000000e2', '0194f000-0000-7000-8000-0000000000e1', 'Mobile', decode(split_part('$SEED_CUSTOMER', ' ', 1), 'hex'), decode(split_part('$SEED_CUSTOMER', ' ', 2), 'hex'), now());
 INSERT INTO cid.tenant_customer_membership (tenant_id, id, global_customer_id, join_source) VALUES ('$T1', '0194f000-0000-7000-8000-0000000000e3', '0194f000-0000-7000-8000-0000000000e1', 'Pos');
+-- a second member for the register's credit sale (CR01): CU-E2ECRD24, number +989121110002
+DELETE FROM cid.verified_contact WHERE global_customer_id = '0194f000-0000-7000-8000-0000000000e4';
+DELETE FROM cid.global_customer WHERE id = '0194f000-0000-7000-8000-0000000000e4';
+INSERT INTO cid.global_customer (id, public_code) VALUES ('0194f000-0000-7000-8000-0000000000e4', 'CU-E2ECRD24');
+INSERT INTO cid.verified_contact (id, global_customer_id, contact_type, value_enc, lookup_hash, verified_at)
+  VALUES ('0194f000-0000-7000-8000-0000000000e5', '0194f000-0000-7000-8000-0000000000e4', 'Mobile', decode(split_part('$SEED_CUSTOMER2', ' ', 1), 'hex'), decode(split_part('$SEED_CUSTOMER2', ' ', 2), 'hex'), now());
+INSERT INTO cid.tenant_customer_membership (tenant_id, id, global_customer_id, join_source) VALUES ('$T1', '0194f000-0000-7000-8000-0000000000e6', '0194f000-0000-7000-8000-0000000000e4', 'Pos');
 SQL
 WORKER_PG=$(printf '%s' "$RC_TEST_PG" | sed 's/Username=rc_app_test;Password=rc_app_test/Username=rc_worker_test;Password=rc_worker_test/')
 # next-server can outlive its process group after a restart; free the ports too so the next run starts clean.

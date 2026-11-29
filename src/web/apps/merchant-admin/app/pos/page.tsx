@@ -8,7 +8,10 @@ type Line = { lineNo: number; name: string; sku: string; qty: string; unit: stri
   discounts: { amount: string }[] };
 type Tender = { seq: number; method: string; amount: string; status: string; reference: string | null; tendered: string | null; change: string | null;
   voidReason: string | null };
-type Sale = { id: string; version: number; status: string; invoiceNo: string | null; lines: Line[]; tenders: Tender[];
+type Customer = { tenantCustomerId: string; maskedName: string };
+type Found = { tenantCustomerId: string; maskedName: string; hasCreditAccount: boolean; availableCredit: string | null };
+type Sale = { id: string; version: number; status: string; invoiceNo: string | null; lines: Line[]; tenders: Tender[]; customer?: Customer | null;
+  credit?: { amount: string; dueDate: string } | null;
   totals: { gross: string; discount: string; tax: string; total: string; paid: string; remaining: string; change: string } };
 
 /** SAL-002.1 / AT-061: the same code again within this window is a double read, not a second item (configurable later). */
@@ -35,6 +38,13 @@ const ERRORS: Record<string, string> = {
   'insufficient-stock': 'موجودی کافی نیست؛ اقلام را اصلاح کنید.',
   'in-progress': 'در حال ثبت؛ چند لحظه دیگر دوباره امتحان می‌شود.',
   'sale-not-held': 'این سبد دیگر نگه‌داشته نیست.',
+  'customer-required': 'برای فروش نسیه ابتدا مشتری را شناسایی و به فاکتور وصل کنید.',
+  'no-credit-account': 'این مشتری حساب اعتباری ندارد.',
+  'credit-account-suspended': 'حساب اعتباری این مشتری مسدود است.',
+  'credit-limit-exceeded': 'اعتبار مشتری برای این مبلغ کافی نیست.',
+  'credit-overdue': 'مشتری فاکتور سررسیدگذشته دارد.',
+  'not-a-member': 'این مشتری عضو فروشگاه شما نیست.',
+  forbidden: 'نقش شما اجازه‌ی این کار را نمی‌دهد.',
 };
 
 // SAL-013 (US-084): what the register keeps on the device while the network is down. Only names and prices of the store's
@@ -66,6 +76,9 @@ export default function PosPage() {
   const [ignored, setIgnored] = useState(0);
   const [camera, setCamera] = useState(false);
   const [pay, setPay] = useState({ cash: '', tendered: '', card: '', reference: '', terminalNo: '', last4: '' });
+  const [lookup, setLookup] = useState('');
+  const [found, setFound] = useState<Found | null>(null);
+  const [creditAsk, setCreditAsk] = useState<{ approvalId: string; code: string; available: string } | null>(null);
   const [override, setOverride] = useState<{ approvalId: string; body: Record<string, unknown> } | null>(null);
   const [finalKey, setFinalKey] = useState<string | null>(null);   // kept until it succeeds: a retry is the same request (UC-02 6a)
   const [pendingFinal, setPendingFinal] = useState(false);
@@ -349,8 +362,34 @@ export default function PosPage() {
   }
   const money = (v: string) => latin(v).replace(/[,٬]/g, '');
 
+  // US-143 / US-094: the customer is found by the public code they say (or their QR), only this store's member comes back, masked
+  async function identify(e: React.FormEvent) {
+    e.preventDefault();
+    setError(''); setFound(null);
+    const r = await fetch('/bff/customers/identify', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf() }, body: JSON.stringify({ publicCode: latin(lookup).toUpperCase() }),
+    });
+    const p = await r.json().catch(() => null);
+    if (!r.ok) return setError(p?.code ?? `http-${r.status}`);
+    if (p.result !== 'member') return setError('not-a-member');
+    setFound({ tenantCustomerId: p.tenantCustomerId, maskedName: p.maskedName, hasCreditAccount: !!p.hasCreditAccount, availableCredit: p.availableCredit ?? null });
+  }
+
+  async function attachCustomer() {
+    if (!sale || !found) return;
+    setError('');
+    const r = await fetch(`/bff/pos/sales/${sale.id}/customer`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf() },
+      body: JSON.stringify({ expectedVersion: sale.version, tenantCustomerId: found.tenantCustomerId }),
+    });
+    const p = await r.json().catch(() => null);
+    if (!r.ok) return setError(p?.code ?? `http-${r.status}`);
+    current.current = p;
+    setSale(p);
+  }
+
   // US-091: never shown as done until the server says so; a lost answer is retried with the same key
-  async function finalize() {
+  async function finalize(approvalId?: string) {
     if (!sale) return;
     setError('');
     const key = finalKey ?? crypto.randomUUID();
@@ -361,7 +400,7 @@ export default function PosPage() {
       try {
         r = await fetch(`/bff/sales/${sale.id}/finalize`, {
           method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf(), 'idempotency-key': key },
-          body: JSON.stringify({ expectedVersion: sale.version, expectedTotal: sale.totals.total }),
+          body: JSON.stringify({ expectedVersion: sale.version, expectedTotal: sale.totals.total, approvalId }),
         });
       } catch {
         await new Promise((ok) => setTimeout(ok, 1000 * 2 ** attempt));
@@ -373,12 +412,17 @@ export default function PosPage() {
         setSale(p);
         setPendingFinal(false);
         setFinalKey(null);
+        setCreditAsk(null);
         store.set(draftKey, null);
         return;
       }
       if (p?.code === 'in-progress') { await new Promise((ok) => setTimeout(ok, 1000)); continue; }
       setPendingFinal(false);
       setFinalKey(null);   // a business error is not stored: the next attempt is a new request (D-34)
+      if ((p?.code === 'credit-limit-exceeded' || p?.code === 'credit-overdue') && p.context?.approvalRequestId) {   // BR-082: a manager may allow it
+        setCreditAsk({ approvalId: p.context.approvalRequestId, code: p.code, available: p.context.available ?? '0' });
+        return setError(approvalId ? 'approval-not-yet' : p.code);
+      }
       if (p?.code === 'price-changed') {
         const fresh = await fetch(`/bff/pos/sales/${sale.id}`, { cache: 'no-store' });
         if (fresh.ok) { const f = await fresh.json(); current.current = f; setSale(f); }
@@ -585,7 +629,7 @@ export default function PosPage() {
               <ul data-testid="pos-tenders">
                 {sale.tenders.map((t) => (
                   <li key={t.seq} data-method={t.method} data-status={t.status} style={t.status === 'Voided' ? { textDecoration: 'line-through' } : undefined}>
-                    {t.method === 'Cash' ? 'نقد' : 'کارتخوان'}: {rial(t.amount)} ریال
+                    {t.method === 'Cash' ? 'نقد' : t.method === 'CustomerCredit' ? 'نسیه' : 'کارتخوان'}: {rial(t.amount)} ریال
                     {t.reference ? ` (پیگیری ${t.reference})` : ''}
                     {t.change && t.change !== '0' ? ` · دریافتی ${rial(t.tendered ?? '0')} · باقیمانده به مشتری ${rial(t.change)}` : ''}
                     {t.status === 'Voided' && ` (باطل: ${t.voidReason})`}
@@ -603,8 +647,31 @@ export default function PosPage() {
                 ))}
               </ul>
               <p>پرداخت‌شده: {rial(sale.totals.paid)} · <strong data-testid="pos-remaining">مانده: {rial(sale.totals.remaining)} ریال</strong></p>
+              {sale.status !== 'Finalized' && (
+                <div data-testid="pos-customer">
+                  {sale.customer ? (
+                    <p>مشتری: <strong data-testid="pos-customer-name">{sale.customer.maskedName}</strong>
+                      {found?.tenantCustomerId === sale.customer.tenantCustomerId && found.hasCreditAccount && found.availableCredit !== null
+                        ? <> · اعتبار قابل استفاده: <span data-testid="pos-credit-available">{rial(found.availableCredit)}</span> ریال</> : null}</p>
+                  ) : (
+                    <form onSubmit={(e) => void identify(e)}>
+                      <label>کد عمومی مشتری <input value={lookup} onChange={(e) => setLookup(e.target.value)} dir="ltr" size={14} data-testid="pos-customer-code" /></label>{' '}
+                      <button type="submit" style={{ minHeight: 44 }} data-testid="pos-customer-find">شناسایی</button>
+                      {found && (
+                        <>{' '}<span data-testid="pos-customer-found">{found.maskedName}{found.hasCreditAccount ? ' · دارای حساب اعتباری' : ''}</span>{' '}
+                          <button type="button" style={{ minHeight: 44 }} onClick={() => void attachCustomer()} data-testid="pos-customer-attach">اتصال به فاکتور</button></>
+                      )}
+                    </form>
+                  )}
+                </div>
+              )}
               {sale.totals.remaining !== '0' ? (
                 <>
+                  {sale.customer && found?.hasCreditAccount && found.tenantCustomerId === sale.customer.tenantCustomerId && (
+                    <form onSubmit={(e) => { e.preventDefault(); void tender({ method: 'CustomerCredit', amount: money(pay.cash) || sale.totals.remaining }); }} data-testid="pos-credit-form">
+                      <button type="submit" style={{ minHeight: 44 }} data-testid="pos-credit-submit">ثبت نسیه (مبلغ نقد یا کل مانده)</button>
+                    </form>
+                  )}
                   <form onSubmit={(e) => {
                     e.preventDefault();
                     const amount = money(pay.cash) || sale.totals.remaining;
@@ -645,7 +712,7 @@ export default function PosPage() {
                 </>
               ) : sale.status === 'Finalized' ? (
                 <p role="status" data-testid="pos-finalized" data-invoice={sale.invoiceNo ?? ''}>
-                  فاکتور {sale.invoiceNo} صادر شد.{' '}
+                  فاکتور {sale.invoiceNo} صادر شد.{sale.credit ? <> نسیه {rial(sale.credit.amount)} ریال، سررسید <span data-testid="pos-credit-due">{new Date(sale.credit.dueDate).toLocaleDateString('fa-IR')}</span>.</> : null}{' '}
                   <a href={`/receipt/${sale.id}?format=80mm`} target="_blank" rel="noopener" data-testid="pos-print-80">چاپ فاکتور (۸۰ میلی‌متری)</a>{' '}
                   <a href={`/receipt/${sale.id}?format=A4`} target="_blank" rel="noopener" data-testid="pos-print-a4">چاپ A4</a>{' '}
                   <button type="button" style={{ minHeight: 44 }} onClick={nextSale} data-testid="pos-next">فروش بعدی</button>
@@ -655,6 +722,12 @@ export default function PosPage() {
                   مبلغ فاکتور کامل پرداخت شد.{' '}
                   <button type="button" style={{ minHeight: 44 }} onClick={() => void finalize()} disabled={pendingFinal} data-testid="pos-finalize">
                     {pendingFinal ? 'در انتظار تأیید…' : 'نهایی‌سازی و صدور فاکتور'}</button>
+                </p>
+              )}
+              {creditAsk && (
+                <p role="status" data-testid="pos-credit-ask">
+                  {creditAsk.code === 'credit-overdue' ? 'مشتری فاکتور سررسیدگذشته دارد' : `اعتبار قابل استفاده ${rial(creditAsk.available)} ریال است`}؛ برای ادامه تأیید مدیر لازم است (<a href="/approvals">تأییدها</a>).{' '}
+                  <button type="button" style={{ minHeight: 44 }} onClick={() => void finalize(creditAsk.approvalId)} data-testid="pos-credit-retry">تأیید شد؛ نهایی‌سازی</button>
                 </p>
               )}
             </div>
