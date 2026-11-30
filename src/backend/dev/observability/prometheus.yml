@@ -1,0 +1,12 @@
+# US-008: scrapes the API (/metrics on its port) and the Workers (Observability:MetricsPort); the alert rules are the ones of D11 (docs/07-operations/alerts).
+global: {scrape_interval: 15s, evaluation_interval: 15s}
+rule_files: [/etc/prometheus/rules/retailcloud-rules.yaml]
+scrape_configs:
+  - job_name: retailcloud-api
+    metrics_path: /metrics
+    authorization: {type: Bearer, credentials: dev-metrics-token}
+    static_configs: [{targets: ["host.docker.internal:5080"]}]
+  - job_name: retailcloud-workers
+    metrics_path: /metrics
+    authorization: {type: Bearer, credentials: dev-metrics-token}
+    static_configs: [{targets: ["host.docker.internal:9464"]}]

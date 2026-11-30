@@ -153,6 +153,8 @@ flowchart LR
 | `rc_partition_default_rows` | Gauge | `table` |
 | `rc_cert_expiry_seconds` | Gauge | `name` |
 
+**وضعیت پیاده‌سازی (US-008):** اینها در کد برقرارند و در `/metrics` (API با `Observability:MetricsToken`؛ Workers با `Observability:MetricsPort` و همان Token) خوانده می‌شوند: `rc_http_server_duration_seconds` (با `operation` = operationId از D07 و `status_class`)، `rc_finalize_total`، `rc_outbox_pending|oldest_pending_seconds|dead` و `rc_outbox_published_total|handler_failures_total`، `rc_oracle_violations` (همهٔ Oracleها، سالم = ۰)، `rc_db_rls_denied_total`، `rc_audit_chain_broken_total`، `rc_export_large_total`، `rc_notification_attempts_total`، `rc_otp_sent_total` و `rc_customer_lookup_failed_total`. هنوز بی‌پیاده‌سازی (وابسته به ماژول یا زیرساخت): همهٔ `rc_tax_*`، `rc_payment_*`، `rc_sms_spend_ratio`، `rc_partition_default_rows`، `rc_backup_*`، `rc_mirror_*`، `rc_cert_expiry_seconds`، `rc_export_rows_total`. Trace با `OTEL_EXPORTER_OTLP_ENDPOINT` به Collector می‌رود (`Observability:TraceSampleRatio` برای کاهش در مبدأ؛ Tail Sampling در Collector). ارسال Log فقط با `Observability:ExportLogs=true`. پشتهٔ توسعه (Collector، Prometheus با همین Ruleها، Tempo، Loki، Grafana با ۵ داشبورد زیر): `src/backend/dev/observability/compose.yaml`.
+
 ### 4.3 داشبوردها
 - (۱) **POS Health:** نرخ Finalize، خطا به تفکیک `code`، p95 و p99، و Lock Wait.
 - (۲) **Money Integrity:** Oracleها، پرداخت‌های NeedsReview، Duplicate Reference و Refundهای معلق.

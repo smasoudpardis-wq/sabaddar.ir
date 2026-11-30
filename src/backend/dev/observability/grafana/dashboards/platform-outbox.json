@@ -1,0 +1,139 @@
+{
+ "uid": "rc-platform",
+ "title": "Platform & Outbox (D11 §4.3-5)",
+ "schemaVersion": 39,
+ "version": 1,
+ "editable": true,
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "refresh": "30s",
+ "tags": [
+  "retailcloud"
+ ],
+ "panels": [
+  {
+   "id": 1,
+   "title": "Outbox oldest pending (s)",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "max by (producer) (rc_outbox_oldest_pending_seconds)",
+     "legendFormat": "{{producer}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 2,
+   "title": "Outbox pending / dead",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 12,
+    "y": 0,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (producer) (rc_outbox_pending)",
+     "legendFormat": "pending {{producer}}"
+    },
+    {
+     "refId": "B",
+     "expr": "sum by (producer) (rc_outbox_dead)",
+     "legendFormat": "dead {{producer}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 3,
+   "title": "Outbox published / handler failures",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 0,
+    "y": 8,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (producer) (rate(rc_outbox_published_total[5m]))",
+     "legendFormat": "published {{producer}}"
+    },
+    {
+     "refId": "B",
+     "expr": "sum by (consumer) (rate(rc_outbox_handler_failures_total[5m]))",
+     "legendFormat": "failures {{consumer}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 4,
+   "title": "Request rate by status class",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 12,
+    "y": 8,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (status_class) (rate(rc_http_server_duration_seconds_count[5m]))",
+     "legendFormat": "{{status_class}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short"
+    },
+    "overrides": []
+   }
+  }
+ ]
+}

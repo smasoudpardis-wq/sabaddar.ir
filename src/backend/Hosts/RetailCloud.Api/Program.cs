@@ -1,3 +1,4 @@
+using OpenTelemetry.Trace;
 using Npgsql;
 using RetailCloud.BuildingBlocks.Api;
 using RetailCloud.BuildingBlocks.Application;
@@ -127,6 +128,9 @@ builder.Services.AddSingleton<IScopeLookup, BranchScopeLookup>();
 builder.Services.AddSingleton<IScopeLookup, RegisterScopeLookup>();
 builder.Services.AddSingleton<IScopeLookup, RetailCloud.Inventory.Infrastructure.WarehouseScopeLookup>();
 builder.Services.AddRetailCloudApi(builder.Configuration);
+// US-008: traces (OTLP when OTEL_EXPORTER_OTLP_ENDPOINT is set) and the Prometheus text of the platform's own meters at /metrics
+builder.Services.AddRetailCloudTelemetry(builder.Configuration, "retailcloud-api", t => t.AddAspNetCoreInstrumentation(o => o.Filter = ctx => ctx.Request.Path != "/health" && ctx.Request.Path != "/metrics"));
+var metricsRegistry = new RetailCloud.BuildingBlocks.Application.PrometheusRegistry();
 
 var app = builder.Build();
 app.UseRetailCloudApi();
@@ -152,6 +156,7 @@ static Task Audit(HttpContext http, IUnitOfWorkScope s, AuditActor actor, AuditE
     http.RequestServices.GetRequiredService<IAuditLog>().WriteAsync(s, entry, actor, c);
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous(); // R7: explicit anonymous
+app.MapRetailCloudMetrics(metricsRegistry);
 
 // Default Deny (IAM-006): every endpoint below declares RequirePermission / RequireTenantMember / AllowAnyAuthenticated,
 // equal to its x-permission in D07 (EndpointPolicyTests); one that does not is refused by DefaultDenyFilter.
@@ -1130,6 +1135,8 @@ async Task<IResult> StartOtpFor(string phone, IUnitOfWork uow, HttpContext http,
     OtpStart start = await uow.ExecuteWithoutTenantAsync(null, (s, c) => sp.GetRequiredService<IOtpChallenges>().StartAsync(s, phoneHash,
         protector.Hash("ip", ClientIp(http) ?? "unknown"), protector.Hash("otp", code + ":" + Convert.ToHexString(phoneHash)), protector.Protect(phone),
         DateTimeOffset.UtcNow, c), ct);
+    RetailCloud.BuildingBlocks.Application.RcTelemetry.OtpSent.Add(1, RetailCloud.BuildingBlocks.Application.RcTelemetry.Tag("purpose", "login"),
+        RetailCloud.BuildingBlocks.Application.RcTelemetry.Tag("result", start.Outcome.ToString()));
     if (start.Outcome != OtpStartOutcome.Started)
     {
         int wait = Math.Max(1, (int)Math.Ceiling(start.RetryAfter.TotalSeconds));
@@ -1684,6 +1691,7 @@ v1.MapPost("/customers/identify", async (IdentifyInput body, RequestContext ctx,
 
             // a customer who showed their own QR can be asked to join on their device; a spoken code only leads to the OTP route (CUS-004)
             Guid? request = body.QrToken is not null && customer is not null ? await members.CreateJoinRequestAsync(s, customer.Id, DateTimeOffset.UtcNow, c) : null;
+            RetailCloud.BuildingBlocks.Application.RcTelemetry.CustomerLookupFailed.Add(1);
             return ("not_member", null, request is { } r ? new { result = "not_member", joinRequestId = (Guid?)r } : new { result = "not_member", joinRequestId = (Guid?)null });   // a spoken code carries no request
         }, ct);
         // the audit of a refusal must survive it: written in its own unit of work

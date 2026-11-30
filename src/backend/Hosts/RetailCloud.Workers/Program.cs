@@ -10,6 +10,9 @@ string connectionString = builder.Configuration.GetConnectionString("Main")
                           ?? throw new InvalidOperationException("ConnectionStrings:Main is required.");
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
 builder.Services.AddSingleton<IUnitOfWork, PostgresUnitOfWork>();
+builder.Services.AddRetailCloudTelemetry(builder.Configuration, "retailcloud-workers");   // US-008: traces over OTLP
+builder.Services.AddSingleton<RetailCloud.BuildingBlocks.Application.PrometheusRegistry>();
+builder.Services.AddHostedService<MetricsServer>();   // US-008: /metrics on Observability:MetricsPort
 builder.Services.AddSingleton<IOutbox, PostgresOutbox>(_ => new PostgresOutbox());
 builder.Services.AddSingleton(new OutboxRelayOptions());
 builder.Services.AddSingleton<OutboxRelay>();

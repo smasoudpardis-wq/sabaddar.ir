@@ -1073,6 +1073,15 @@ try {
   check('PT05', 'signing out removes the session at once', (await ptl.request.get(`${PORTAL}/bff/me`)).status() === 401);
   await portalCtx.close();
 
+  // OB01–OB02 US-008 (NFR-OBS-001/002): what the run did is visible in the metrics the alert rules are written against: the API's request durations by D07
+  // operation and status class and the finalize counter (the credit sale of CR01 was one), and the Workers' outbox gauges
+  const apiMetrics = await (await fetch('http://127.0.0.1:5080/metrics')).text();
+  check('OB01', 'the API exposes request durations by operation and status class, and the finalize counter counts the sale made on credit',
+    /rc_http_server_duration_seconds_count\{operation="finalizeSale",status_class="2xx"\} [1-9]/.test(apiMetrics) && /rc_finalize_total\{code="",result="ok"\} [1-9]/.test(apiMetrics), apiMetrics.split('\n').filter((l) => l.includes('finalize')).slice(0, 4).join(' | '));
+  const workerMetrics = await (await fetch('http://127.0.0.1:9464/metrics')).text();
+  check('OB02', 'the Workers expose the outbox gauges (pending, oldest pending, dead)', ['rc_outbox_pending', 'rc_outbox_oldest_pending_seconds', 'rc_outbox_dead'].every((m) => workerMetrics.includes(m)),
+    workerMetrics.split('\n').filter((l) => l.startsWith('rc_outbox')).slice(0, 3).join(' | '));
+
   // SM01–SM02 US-152: the store signs its SMS with its own name and signature; the preview follows, a link is refused (NOT-009, AT-147)
   await page.goto(`${BFF}/sms-templates`);
   await page.getByTestId('tpl-receipt').waitFor();

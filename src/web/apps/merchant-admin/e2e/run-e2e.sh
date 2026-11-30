@@ -191,7 +191,7 @@ INSERT INTO cid.tenant_customer_membership (tenant_id, id, global_customer_id, j
 SQL
 WORKER_PG=$(printf '%s' "$RC_TEST_PG" | sed 's/Username=rc_app_test;Password=rc_app_test/Username=rc_worker_test;Password=rc_worker_test/')
 # next-server can outlive its process group after a restart; free the ports too so the next run starts clean.
-free_ports() { for p in 3000 3100 5080; do pid=$( (command -v fuser >/dev/null && fuser -n tcp "$p" 2>/dev/null) || true); [ -n "$pid" ] && kill $pid 2>/dev/null || true; done; }
+free_ports() { for p in 3000 3100 5080 9464; do pid=$( (command -v fuser >/dev/null && fuser -n tcp "$p" 2>/dev/null) || true); [ -n "$pid" ] && kill $pid 2>/dev/null || true; done; }
 cleanup() { kill -- -"${API_PID:-0}" 2>/dev/null || true; kill -- -"${WORKERS_PID:-0}" 2>/dev/null || true; free_ports; [ -f "$LOGS/bff.pid" ] && kill -- -"$(cat "$LOGS/bff.pid")" 2>/dev/null || true; [ -f "$LOGS/portal.pid" ] && kill -- -"$(cat "$LOGS/portal.pid")" 2>/dev/null || true; }
 trap cleanup EXIT
 # Build once, sequentially: two concurrent `dotnet run` builds race on the shared BuildingBlocks outputs
@@ -206,7 +206,7 @@ trap cleanup EXIT
   Auth__Merchant__Authority="$ISSUER" Auth__Merchant__RequireHttpsMetadata=false ConnectionStrings__Main="$RC_TEST_PG" \
   Auth__Customer__Key="$CUSTOMER_DEV_KEY" CustomerIdentity__EncryptionKey="$CUSTOMER_DEV_KEY" CustomerIdentity__IndexKey="$CUSTOMER_DEV_KEY" Receivables__EncryptionKey="$CUSTOMER_DEV_KEY" Receivables__IndexKey="$CUSTOMER_DEV_KEY" \
   dotnet run --no-build --no-launch-profile --project Hosts/RetailCloud.Api >"$LOGS/api.log" 2>&1 ) & API_PID=$!
-( cd "$BACKEND" && exec setsid env DOTNET_ENVIRONMENT=Development ConnectionStrings__Main="$WORKER_PG" \
+( cd "$BACKEND" && exec setsid env DOTNET_ENVIRONMENT=Development ConnectionStrings__Main="$WORKER_PG" Observability__MetricsPort=9464 \
   dotnet run --no-build --no-launch-profile --project Hosts/RetailCloud.Workers >"$LOGS/workers.log" 2>&1 ) & WORKERS_PID=$!
 "$LOGS/start-bff.sh" || { echo "BFF did not start"; tail -30 "$LOGS/bff.log"; exit 1; }
 "$LOGS/start-portal.sh" || { echo "portal did not start"; tail -30 "$LOGS/portal.log"; exit 1; }

@@ -4,6 +4,7 @@
     <RootNamespace>RetailCloud.Api</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
     <ProjectReference Include="../../BuildingBlocks/BuildingBlocks.Api/BuildingBlocks.Api.csproj" />
     <ProjectReference Include="../../Modules/IdentityAccess/IdentityAccess.Infrastructure/IdentityAccess.Infrastructure.csproj" />
     <ProjectReference Include="../../Modules/Platform/Platform.Infrastructure/Platform.Infrastructure.csproj" />

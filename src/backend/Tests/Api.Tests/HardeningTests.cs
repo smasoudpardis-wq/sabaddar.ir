@@ -147,4 +147,36 @@ public sealed class HardeningTests : IClassFixture<ApiFactory>
         health.Request.Path = "/health";
         Assert.Equal(50, Enumerable.Range(0, 50).Count(_ => { using var l = limiter.AttemptAcquire(health); return l.IsAcquired; }));
     }
+
+    private HttpClient WithSettings(params (string Key, string Value)[] settings) => WithLimits(settings);
+
+    [DbFact]
+    public async Task US008_the_metrics_endpoint_is_closed_without_its_token_and_names_the_operation_and_status_class()
+    {
+        HttpClient c = WithSettings(("Observability:MetricsToken", "scrape-secret"));
+        await c.GetAsync("/api/v1/r/" + new string('a', 24));   // getPublicReceipt, any answer
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync("/metrics")).StatusCode);
+        var wrong = new HttpRequestMessage(HttpMethod.Get, "/metrics");
+        wrong.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "nope");
+        Assert.Equal(HttpStatusCode.NotFound, (await c.SendAsync(wrong)).StatusCode);
+
+        var ok = new HttpRequestMessage(HttpMethod.Get, "/metrics");
+        ok.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "scrape-secret");
+        HttpResponseMessage r = await c.SendAsync(ok);
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        Assert.StartsWith("text/plain", r.Content.Headers.ContentType!.ToString(), StringComparison.Ordinal);
+        string text = await r.Content.ReadAsStringAsync();
+        Assert.Contains("# TYPE rc_http_server_duration_seconds histogram", text, StringComparison.Ordinal);
+        Assert.Matches("rc_http_server_duration_seconds_count\\{operation=\"getPublicReceipt\",status_class=\"[45]xx\"\\} [1-9]", text);
+        Assert.DoesNotContain("tenant", text, StringComparison.OrdinalIgnoreCase);   // no tenant id in a high-volume metric (D11 §4.1)
+    }
+
+    [Fact]
+    public void An_operation_is_found_from_the_route_whatever_the_parameter_names_and_constraints_are()
+    {
+        Assert.Equal("finalizeSale", OperationCatalog.Resolve("POST", "/api/v1/sales/{saleId:guid}/finalize"));
+        Assert.Equal("getPublicReceipt", OperationCatalog.Resolve("GET", "/api/v1/r/{token}"));
+        Assert.Equal("other", OperationCatalog.Resolve("GET", "/api/v1/nothing/here"));
+        Assert.Equal("other", OperationCatalog.Resolve("GET", null));
+    }
 }

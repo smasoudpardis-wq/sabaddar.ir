@@ -12,7 +12,7 @@
 | Sprint جاری | 1 (2026-11-22 → 2026-12-05) |
 | پایان پایلوت MVP (Velocity 40) | **2027-08-14** (19 Sprint) |
 | Gateها (Sprint) | B=S3، C=S2، D=S10، E=S16، F=S19 |
-| نیمه‌کاره | US-007 (Compose برای Dev هست؛ Staging و Mirrorها منتظر زیرساخت (X-07)), US-191 (اسکریپت‌های k6 برای L1 تا L7، Fixture و بررسی Oracle و Job اجرای دستی در GitHub Actions آماده‌اند؛ هنوز اجرای واقعی و اصلاح بر پایه‌ی آن مانده است), US-153 (رضایت در لحظه‌ی ارسال (DI-065) برقرار است؛ کانال بله، Fallback به SMS و ارسال خودکار هنگام Finalize باز است (منتظر SP-05 و US-154)), US-181 (هدرها، CORS، سقف Body، Rate Limit سراسری و Egress Allowlist در برنامه برقرار است؛ TLS 1.3 و mTLS داخلی و Egress Proxy شبکه‌ای منتظر زیرساخت (X-07)), US-185 (قواعد DOM و axe-core (A/AA، بدون خطای Serious) روی همه‌ی صفحه‌ها در E2E برقرار است؛ فقط بازبینی دستی با Screen Reader (کار انسانی) باز است) |
+| نیمه‌کاره | US-007 (Compose برای Dev هست؛ Staging و Mirrorها منتظر زیرساخت (X-07)), US-191 (اسکریپت‌های k6 برای L1 تا L7، Fixture و بررسی Oracle و Job اجرای دستی در GitHub Actions آماده‌اند؛ هنوز اجرای واقعی و اصلاح بر پایه‌ی آن مانده است), US-153 (رضایت در لحظه‌ی ارسال (DI-065) برقرار است؛ کانال بله، Fallback به SMS و ارسال خودکار هنگام Finalize باز است (منتظر SP-05 و US-154)), US-008 (Metric، Trace و پشته‌ی توسعه (Collector، Prometheus، Tempo، Loki، Grafana) در کد برقرار است؛ Metricهای مالیاتی/پرداخت/پشتیبان و استقرار Staging منتظر ماژول‌ها و زیرساخت (X-07)), US-181 (هدرها، CORS، سقف Body، Rate Limit سراسری و Egress Allowlist در برنامه برقرار است؛ TLS 1.3 و mTLS داخلی و Egress Proxy شبکه‌ای منتظر زیرساخت (X-07)), US-185 (قواعد DOM و axe-core (A/AA، بدون خطای Serious) روی همه‌ی صفحه‌ها در E2E برقرار است؛ فقط بازبینی دستی با Screen Reader (کار انسانی) باز است) |
 
 ## پیشرفت هر فاز (Gate)
 

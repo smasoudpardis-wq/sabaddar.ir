@@ -6,23 +6,29 @@ namespace RetailCloud.BuildingBlocks.Api;
 /// <summary>RFC 9457 responses with the stable codes of D07 x-error-catalog.</summary>
 public static class Problems
 {
-    public static IResult Create(HttpContext http, int status, string code, string title) =>
-        Results.Problem(statusCode: status, title: title, type: $"https://errors.retailcloud.example/{code}",
+    public static IResult Create(HttpContext http, int status, string code, string title)
+    {
+        http.Items[RequestMetricsMiddleware.ErrorCodeItem] = code;   // US-008: the finalize counter reports the problem code
+        return Results.Problem(statusCode: status, title: title, type: $"https://errors.retailcloud.example/{code}",
             extensions: new Dictionary<string, object?>
             {
                 ["code"] = code,
                 ["traceId"] = Activity.Current?.TraceId.ToString() ?? http.TraceIdentifier,
             });
+    }
 
     /// <summary>A coded problem with a <c>context</c> object (e.g. insufficient-stock's shortages, D07 x-error-catalog).</summary>
-    public static IResult WithContext(HttpContext http, int status, string code, string title, object context) =>
-        Results.Problem(statusCode: status, title: title, type: $"https://errors.retailcloud.example/{code}",
+    public static IResult WithContext(HttpContext http, int status, string code, string title, object context)
+    {
+        http.Items[RequestMetricsMiddleware.ErrorCodeItem] = code;
+        return Results.Problem(statusCode: status, title: title, type: $"https://errors.retailcloud.example/{code}",
             extensions: new Dictionary<string, object?>
             {
                 ["code"] = code,
                 ["context"] = context,
                 ["traceId"] = Activity.Current?.TraceId.ToString() ?? http.TraceIdentifier,
             });
+    }
 
     /// <summary>404 for "does not exist" and "belongs to another tenant" alike (BR-003, D-48).</summary>
     public static IResult NotFound(HttpContext http) => Create(http, StatusCodes.Status404NotFound, "not-found", "Not found");
@@ -118,5 +124,27 @@ public sealed class BadRequestExceptionHandler : Microsoft.AspNetCore.Diagnostic
         return json is { Path: { Length: > 2 } path } && json.Message.Contains("could not be mapped", StringComparison.Ordinal)
             ? new Dictionary<string, string[]> { [path.TrimStart('$', '.')] = ["unknown-field"] }
             : new Dictionary<string, string[]> { ["body"] = ["malformed"] };
+    }
+}
+
+/// <summary>
+/// US-008 / D11 DET-01: counts a statement the database refused for the application role (SQLSTATE 42501: a policy or a grant) in
+/// <c>rc_db_rls_denied_total{table}</c> and passes the exception on; it never answers the request itself.
+/// </summary>
+public sealed class RlsDeniedExceptionHandler : Microsoft.AspNetCore.Diagnostics.IExceptionHandler
+{
+    public ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
+    {
+        // by name: the API layer has no database driver reference
+        for (Exception? e = exception; e is not null; e = e.InnerException)
+        {
+            if (e.GetType().Name == "PostgresException" && e.GetType().GetProperty("SqlState")?.GetValue(e) as string == "42501")
+            {
+                RetailCloud.BuildingBlocks.Application.RcTelemetry.RlsDenied.Add(1, RetailCloud.BuildingBlocks.Application.RcTelemetry.Tag("table", e.GetType().GetProperty("TableName")?.GetValue(e) as string));
+                break;
+            }
+        }
+
+        return ValueTask.FromResult(false);
     }
 }

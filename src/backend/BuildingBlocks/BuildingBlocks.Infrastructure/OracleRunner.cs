@@ -15,6 +15,9 @@ public sealed class OracleRunner(IUnitOfWork unitOfWork)
     public static readonly Meter Meter = new("RetailCloud.Oracles");
     private static readonly Counter<long> Findings = Meter.CreateCounter<long>("rc_oracle_findings_total");
 
+    /// <summary>The oracles of D05 §8 (O-2..O-15); the gauge reports each of them, 0 when clean.</summary>
+    public static readonly IReadOnlyList<string> OracleNames = [.. Enumerable.Range(2, 14).Select(n => "O-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture))];
+
     public async Task<IReadOnlyList<OracleFinding>> RunAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<OracleFinding> found = await unitOfWork.ExecuteWithoutTenantAsync<IReadOnlyList<OracleFinding>>(null, async (s, ct) =>
@@ -29,6 +32,7 @@ public sealed class OracleRunner(IUnitOfWork unitOfWork)
 
             return list;
         }, cancellationToken);
+        RcTelemetry.SetOracleViolations(OracleNames, found.Select(f => f.Oracle));   // rc_oracle_violations: a clean oracle is 0, not absent
         foreach (OracleFinding f in found)
         {
             Findings.Add(1, new KeyValuePair<string, object?>("oracle", f.Oracle));

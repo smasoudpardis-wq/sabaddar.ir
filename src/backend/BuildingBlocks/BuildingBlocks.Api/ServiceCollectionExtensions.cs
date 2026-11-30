@@ -206,6 +206,7 @@ public static class ServiceCollectionExtensions
         });
         services.AddSingleton(TimeProvider.System);
         services.AddProblemDetails(o => o.CustomizeProblemDetails = ProblemDefaults.Customize);
+        services.AddExceptionHandler<RlsDeniedExceptionHandler>();
         services.AddExceptionHandler<EntitlementExceptionHandler>();
         services.ConfigureHttpJsonOptions(o =>
         {
@@ -223,6 +224,7 @@ public static class ServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(app);
         app.UseMiddleware<SecurityHeadersMiddleware>();
+        app.UseMiddleware<RequestMetricsMiddleware>();
         app.UseExceptionHandler();
         app.UseStatusCodePages();
         if (Hardening.AllowedOrigins(app.Configuration) is { Length: > 0 }) app.UseCors(Hardening.CorsPolicy);
