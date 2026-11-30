@@ -1,7 +1,9 @@
 # TLS is automatic (Let's Encrypt) for the real domain; RC_SITE_PREFIX=http:// turns it off for a local trial.
 {
 	auto_https disable_redirects
-	servers { trusted_proxies static private_ranges }
+	servers {
+		trusted_proxies static private_ranges
+	}
 }
 {$RC_SITE_PREFIX}id.{$RC_DOMAIN} {
 	reverse_proxy keycloak:8080

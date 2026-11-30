@@ -34,7 +34,7 @@ services:
     restart: "no"
     depends_on: {db-init: {condition: service_completed_successfully}}
     environment:
-      ConnectionStrings__Migrator: "Host=postgres;Database=retailcloud;Username=rc_migrate;Password=${PG_MIGRATOR_PASSWORD}"
+      ConnectionStrings__Migrator: "Host=postgres;Database=retailcloud;Username=rc_migrate;Password=${PG_MIGRATOR_PASSWORD};GSS Encryption Mode=Disable"
 
   valkey:
     <<: *restart
@@ -75,7 +75,7 @@ services:
       keycloak: {condition: service_started}
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      ConnectionStrings__Main: "Host=postgres;Database=retailcloud;Username=rc_app_login;Password=${PG_APP_PASSWORD}"
+      ConnectionStrings__Main: "Host=postgres;Database=retailcloud;Username=rc_app_login;Password=${PG_APP_PASSWORD};GSS Encryption Mode=Disable"
       Auth__Merchant__Authority: "${RC_SCHEME}://id.${RC_DOMAIN}/realms/merchant"
       Auth__Merchant__Audience: merchant-api
       Auth__Merchant__RequireHttpsMetadata: "${RC_REQUIRE_HTTPS}"
@@ -102,7 +102,7 @@ services:
     depends_on: {migrator: {condition: service_completed_successfully}}
     environment:
       DOTNET_ENVIRONMENT: Production
-      ConnectionStrings__Main: "Host=postgres;Database=retailcloud;Username=rc_worker_login;Password=${PG_WORKER_PASSWORD}"
+      ConnectionStrings__Main: "Host=postgres;Database=retailcloud;Username=rc_worker_login;Password=${PG_WORKER_PASSWORD};GSS Encryption Mode=Disable"
       Storage__ServiceUrl: "${S3_URL}"
       Storage__Bucket: retailcloud
       Storage__AccessKey: "${S3_ACCESS_KEY}"

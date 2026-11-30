@@ -21,10 +21,10 @@ git clone <repo> && cd <repo>/deploy/docker
 - مدیریت Keycloak: `https://id.example.ir` با کاربر `admin` و رمزی که `init` چاپ کرد (در `.env`: `KC_ADMIN_PASSWORD`).
 
 ## امتحان روی کامپیوتر خودتان (بدون دامنه)
+نام‌های `*.localhost` در مرورگر خودکار به همین کامپیوتر می‌روند و «Secure Context» حساب می‌شوند (برای بعضی قابلیت‌های مرورگر لازم است؛ روی `http` با نام دیگر پنل خطای صفحه می‌دهد).
 ```bash
-./deploy.sh init rc.test --local     # http، بدون MinIO
-echo "127.0.0.1 id.rc.test admin.rc.test app.rc.test" | sudo tee -a /etc/hosts
-./deploy.sh up                       # سپس http://admin.rc.test
+./deploy.sh init rc.localhost --local   # http، بدون MinIO
+./deploy.sh up                          # سپس http://admin.rc.localhost
 ```
 
 ## نگهداری
