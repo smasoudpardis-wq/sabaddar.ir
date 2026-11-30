@@ -116,7 +116,7 @@ public sealed class HardeningTests : IClassFixture<ApiFactory>
         Assert.Equal([false, false, false, true, true], codes.Select(x => x == HttpStatusCode.TooManyRequests));
         HttpResponseMessage limited = await c.GetAsync("/api/v1/r/" + new string('a', 24));
         Assert.True(limited.Headers.RetryAfter is not null);
-        Assert.Equal("rate-limited", System.Text.Json.JsonDocument.Parse(await limited.Content.ReadAsStringAsync()).RootElement.GetProperty("code").GetString());
+        Assert.Equal("rate-limited", System.Text.Json.JsonElement.Parse(await limited.Content.ReadAsStringAsync()).GetProperty("code").GetString());
         Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/health")).StatusCode);
     }
 
