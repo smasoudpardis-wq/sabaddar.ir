@@ -8,6 +8,21 @@
 - دامنه: سه نام `id.<دامنه>`، `admin.<دامنه>` و `app.<دامنه>` باید روی IP این ماشین بروند؛ پورت‌های ۸۰ و ۴۴۳ باز باشد. گواهی TLS را Caddy خودکار از Let's Encrypt می‌گیرد.
 - سرور اگر داخل ایران است و به Docker Hub/Quay دسترسی ندارد، تصاویر را از Mirror داخلی بکشید و در `.env` با `IMG_POSTGRES`، `IMG_VALKEY`، `IMG_MINIO`، `IMG_KEYCLOAK`، `IMG_CADDY` جایگزین کنید (تصاویر .NET از `mcr.microsoft.com` و Node از `node:22-bookworm-slim` در Dockerfileها هستند).
 
+## سرور داخل ایران (بدون دسترسی به Docker Hub، GitHub، npm، NuGet)
+سرورهای ایران معمولاً این‌ها را نمی‌بینند. راه مطمئن: **تصاویر را جای دیگر بسازید و به سرور ببرید.** روی کامپیوتری که اینترنت آزاد و Docker دارد:
+```bash
+git clone https://github.com/smasoudpardis-wq/sabaddar.ir.git && cd sabaddar.ir && git checkout claude/beautiful-lovelace-ifbgyt
+deploy/docker/bundle.sh              # دو فایل می‌سازد: retailcloud-images.tar.gz و retailcloud-deploy.tar.gz
+scp retailcloud-*.tar.gz root@SERVER:/root/
+```
+روی سرور فقط Docker (با Compose v2) و `python3` لازم است؛ Docker را از مخزن Ubuntu یا Mirror داخلی نصب کنید (`apt install docker.io docker-compose-v2 python3`):
+```bash
+cd /root && tar xzf retailcloud-deploy.tar.gz && cd deploy/docker
+./load-images.sh /root/retailcloud-images.tar.gz
+./deploy.sh init example.ir          # دامنه‌تان
+./deploy.sh up-offline
+```
+
 ## شروع
 ```bash
 git clone <repo> && cd <repo>/deploy/docker

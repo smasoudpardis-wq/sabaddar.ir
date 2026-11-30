@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # RetailCloud staging on one machine.   ./deploy.sh init <domain> [--local]   then   ./deploy.sh up
 #   init  writes .env (random secrets) and the Keycloak realm; --local = http on localhost ports for a trial on your own computer
-#   up    builds the images and starts everything;  status | logs [service] | demo-code | down | reset (DELETES all data)
+#   up    builds the images and starts everything;  up-offline  starts from images loaded with load-images.sh;  status | logs [service] | demo-code | down | reset (DELETES all data)
 set -euo pipefail
 cd "$(dirname "$0")"
 C="docker compose -f compose.staging.yaml --env-file .env"
@@ -31,6 +31,7 @@ case "${1:-}" in
     echo "Keycloak admin password: $(grep ^KC_ADMIN_PASSWORD .env | cut -d= -f2)   (user: admin, at $SCHEME://id.$DOMAIN)"
     ;;
   up) $C up -d --build ;;
+  up-offline) $C up -d --no-build --pull never ;;   # images loaded by load-images.sh (no registry needed)
   status) $C ps ;;
   logs) shift; $C logs --tail 200 -f "$@" ;;
   demo-code) $C logs --tail 50 api | grep "DEMO OTP" | tail -5 ;;
