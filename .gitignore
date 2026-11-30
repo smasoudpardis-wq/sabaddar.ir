@@ -2,3 +2,7 @@
 # Redis/Valkey snapshots from local test runs
 dump.rdb
 __pycache__/
+
+# deployment secrets and generated realm (deploy/docker)
+deploy/docker/.env
+deploy/docker/realm/

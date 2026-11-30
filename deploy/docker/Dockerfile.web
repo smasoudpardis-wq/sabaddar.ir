@@ -1,0 +1,18 @@
+# The two Next.js apps (BFF + pages).   docker build -f deploy/docker/Dockerfile.web --build-arg APP=merchant-admin .   (or customer-portal)
+FROM mirror.gcr.io/library/node:22-bookworm-slim AS build
+ARG APP
+WORKDIR /w
+COPY src/web/apps/${APP}/package.json src/web/apps/${APP}/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY src/web/apps/${APP}/ ./
+ENV NEXT_OUTPUT=standalone NEXT_TELEMETRY_DISABLED=1
+RUN npm run build
+
+FROM mirror.gcr.io/library/node:22-bookworm-slim AS run
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
+COPY --from=build /w/.next/standalone ./
+COPY --from=build /w/.next/static ./.next/static
+USER node
+EXPOSE 3000
+CMD ["node", "server.js"]

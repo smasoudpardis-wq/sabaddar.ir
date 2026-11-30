@@ -71,6 +71,10 @@ builder.Services.AddSingleton<IRetention, RetailCloud.Platform.Infrastructure.Po
                     new RetailCloud.Notifications.Infrastructure.SmsProviderOptions(smsUrl, builder.Configuration["Notifications:Sms:ApiKey"] ?? "", builder.Configuration["Notifications:Sms:SenderLine"] ?? ""),
                     new RetailCloud.Api.TelRefResolver())));
         }
+        else if (string.Equals(builder.Configuration["Notifications:Otp:DemoLogCodes"], "true", StringComparison.OrdinalIgnoreCase))
+        {
+            builder.Services.AddSingleton<IOtpSender, RetailCloud.CustomerIdentity.Infrastructure.DemoOtpSender>();   // staging demo without an SMS provider: the code goes to the log
+        }
         else if (builder.Environment.IsDevelopment())
         {
             builder.Services.AddSingleton<IOtpSender, RetailCloud.CustomerIdentity.Infrastructure.LogOtpSender>();

@@ -239,3 +239,19 @@ public sealed partial class LogOtpSender(ILogger<LogOtpSender> logger) : IOtpSen
     [LoggerMessage(EventId = 5301, Level = LogLevel.Information, Message = "dev-otp to {Phone} key={Key}")]
     private static partial void LogSent(ILogger logger, string phone, string key);
 }
+
+/// <summary>
+/// DEMO ONLY (<c>Notifications:Otp:DemoLogCodes=true</c>, off by default and never for real customers): with no SMS provider yet, the code is written to the API log so a
+/// tester can sign in to the customer portal by reading <c>docker logs</c>. Anyone who can read the log can sign in as any number, so this must never run with real data.
+/// </summary>
+public sealed partial class DemoOtpSender(ILogger<DemoOtpSender> logger) : IOtpSender
+{
+    public Task<bool> SendAsync(string e164, string code, string idempotencyKey, CancellationToken cancellationToken)
+    {
+        LogCode(logger, PhoneNumber.Mask(e164), code);
+        return Task.FromResult(true);
+    }
+
+    [LoggerMessage(EventId = 5302, Level = LogLevel.Warning, Message = "DEMO OTP to {Phone}: {Code}")]
+    private static partial void LogCode(ILogger logger, string phone, string code);
+}

@@ -1,0 +1,30 @@
+# RetailCloud .NET hosts. One file, three targets:   docker build -f deploy/docker/Dockerfile.dotnet --target api .   (also: workers, migrator)
+# The build context is the repository root (the Migrator ships the SQL set and the Api embeds the D07 operation list from docs/).
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+COPY src/backend ./src/backend
+COPY docs/05-data/sql ./docs/05-data/sql
+COPY docs/04-api/D07-operations.json ./docs/04-api/D07-operations.json
+RUN dotnet publish src/backend/Hosts/RetailCloud.Api/RetailCloud.Api.csproj -c Release -o /out/api --nologo \
+ && dotnet publish src/backend/Hosts/RetailCloud.Workers/RetailCloud.Workers.csproj -c Release -o /out/workers --nologo \
+ && dotnet publish src/backend/Hosts/RetailCloud.Migrator/RetailCloud.Migrator.csproj -c Release -o /out/migrator --nologo
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS api
+WORKDIR /app
+COPY --from=build /out/api ./
+ENV ASPNETCORE_URLS=http://+:8080
+USER $APP_UID
+EXPOSE 8080
+ENTRYPOINT ["dotnet", "RetailCloud.Api.dll"]
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS workers
+WORKDIR /app
+COPY --from=build /out/workers ./
+USER $APP_UID
+ENTRYPOINT ["dotnet", "RetailCloud.Workers.dll"]
+
+FROM mcr.microsoft.com/dotnet/runtime:10.0 AS migrator
+WORKDIR /app
+COPY --from=build /out/migrator ./
+USER $APP_UID
+ENTRYPOINT ["dotnet", "RetailCloud.Migrator.dll"]

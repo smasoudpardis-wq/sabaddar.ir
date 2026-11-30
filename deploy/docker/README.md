@@ -1,0 +1,37 @@
+# راه‌اندازی Staging روی یک سرور با Docker
+
+این پوشه RetailCloud را روی **یک ماشین** با Docker Compose بالا می‌آورد تا بشود محصول را دید و امتحان کرد. این همان توپولوژی پایلوت (Kubernetes، Postgres با Standby، OpenBao) نیست؛ آن در D11 §2 است.
+
+## پیش‌نیاز
+- Ubuntu 24.04، ۸ vCPU، ۳۲ GB RAM، ۲۰۰ GB دیسک (حداقل ۴ vCPU و ۱۶ GB).
+- Docker Engine با افزونهٔ Compose v2، و `python3` (برای ساخت Realm).
+- دامنه: سه نام `id.<دامنه>`، `admin.<دامنه>` و `app.<دامنه>` باید روی IP این ماشین بروند؛ پورت‌های ۸۰ و ۴۴۳ باز باشد. گواهی TLS را Caddy خودکار از Let's Encrypt می‌گیرد.
+- سرور اگر داخل ایران است و به Docker Hub/Quay دسترسی ندارد، تصاویر را از Mirror داخلی بکشید و در `.env` با `IMG_POSTGRES`، `IMG_VALKEY`، `IMG_MINIO`، `IMG_KEYCLOAK`، `IMG_CADDY` جایگزین کنید (تصاویر .NET از `mcr.microsoft.com` و Node از `node:22-bookworm-slim` در Dockerfileها هستند).
+
+## شروع
+```bash
+git clone <repo> && cd <repo>/deploy/docker
+./deploy.sh init example.ir          # .env با رمزهای تصادفی و Realm کی‌کلاک را می‌سازد
+./deploy.sh up                       # ساخت تصاویر و اجرا (بار اول چند دقیقه)
+./deploy.sh status
+```
+بعد از بالا آمدن:
+- پنل فروشنده: `https://admin.example.ir` → «ثبت‌نام» در صفحهٔ ورود Keycloak، سپس ساخت فروشگاه (راهنمای قدم‌به‌قدم و فعال‌سازی TOTP).
+- پورتال مشتری: `https://app.example.ir` → ورود با شماره موبایل. چون هنوز سرویس پیامک وصل نیست، **کد ورود در لاگ API** نوشته می‌شود: `./deploy.sh demo-code`. (فقط برای دمو؛ برای دادهٔ واقعی `RC_DEMO_OTP=false` کنید و `Notifications__Sms__*` را بدهید.)
+- مدیریت Keycloak: `https://id.example.ir` با کاربر `admin` و رمزی که `init` چاپ کرد (در `.env`: `KC_ADMIN_PASSWORD`).
+
+## امتحان روی کامپیوتر خودتان (بدون دامنه)
+```bash
+./deploy.sh init rc.test --local     # http، بدون MinIO
+echo "127.0.0.1 id.rc.test admin.rc.test app.rc.test" | sudo tee -a /etc/hosts
+./deploy.sh up                       # سپس http://admin.rc.test
+```
+
+## نگهداری
+- لاگ: `./deploy.sh logs api` | `workers` | `keycloak`؛ توقف: `./deploy.sh down`؛ **حذف همهٔ داده‌ها:** `./deploy.sh reset`.
+- Metricها: API روی شبکهٔ داخلی `GET /metrics` (با `Authorization: Bearer $METRICS_TOKEN`)، Workers روی پورت ۹۴۶۴.
+- پشتیبان‌گیری: Volumeهای `pgdata` و `miniodata`. `.env` را جدا و امن نگه دارید؛ **کلیدهای رمزنگاری فقط همان‌جاست** و بدون آن شماره‌های مشتریان قابل خواندن نیست.
+- ارتقا: `git pull && ./deploy.sh up` (Migrator پیش از API اجرا می‌شود).
+
+## محدودیت‌های این نسخه
+یک ماشین و بدون Failover؛ بدون پیامک، درگاه پرداخت و سامانهٔ مؤدیان؛ ثبت‌نام آزاد Keycloak روشن است (`RC_ALLOW_SIGNUP`)؛ OpenBao وجود ندارد (رمزها در `.env`)؛ ایمیل تأیید ارسال نمی‌شود.

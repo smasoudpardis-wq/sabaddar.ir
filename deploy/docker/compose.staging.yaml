@@ -1,0 +1,153 @@
+# RetailCloud — staging on ONE machine with Docker Compose (D11 §1 "Staging", single-node variant).
+# Not the pilot topology of D11 §2 (Kubernetes, HA Postgres, OpenBao): this is for seeing and trying the product. Use deploy.sh; read README.md first.
+name: retailcloud
+x-restart: &restart {restart: unless-stopped}
+services:
+  postgres:
+    <<: *restart
+    image: ${IMG_POSTGRES:-postgres:16}
+    environment: {POSTGRES_PASSWORD: "${PG_SUPERUSER_PASSWORD}", POSTGRES_DB: retailcloud}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postgres -d retailcloud"], interval: 5s, retries: 20}
+
+  # once per start (idempotent): the roles and extensions of D05 (superuser part), the login roles, and the Keycloak database
+  db-init:
+    image: ${IMG_POSTGRES:-postgres:16}
+    restart: "no"
+    depends_on: {postgres: {condition: service_healthy}}
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: "${PG_SUPERUSER_PASSWORD}"
+      RC_MIGRATOR_PASSWORD: "${PG_MIGRATOR_PASSWORD}"
+      RC_APP_PASSWORD: "${PG_APP_PASSWORD}"
+      RC_WORKER_PASSWORD: "${PG_WORKER_PASSWORD}"
+      KC_DB_PASSWORD: "${KC_DB_PASSWORD}"
+    volumes:
+      - ./db-init.sh:/db-init.sh:ro
+      - ../../docs/05-data/sql/00_bootstrap_superuser.sql:/sql/00_bootstrap_superuser.sql:ro
+    command: ["bash", "/db-init.sh"]
+
+  migrator:
+    build: {context: ../.., dockerfile: deploy/docker/Dockerfile.dotnet, target: migrator}
+    image: retailcloud/migrator:${RC_VERSION:-local}
+    restart: "no"
+    depends_on: {db-init: {condition: service_completed_successfully}}
+    environment:
+      ConnectionStrings__Migrator: "Host=postgres;Database=retailcloud;Username=rc_migrate;Password=${PG_MIGRATOR_PASSWORD}"
+
+  valkey:
+    <<: *restart
+    image: ${IMG_VALKEY:-valkey/valkey:8}
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]   # sessions only: losing them signs people out, nothing else
+
+  minio:
+    <<: *restart
+    profiles: [storage]     # exports (X02) need an S3 store; on by default (COMPOSE_PROFILES=storage in .env)
+    image: ${IMG_MINIO:-quay.io/minio/minio:RELEASE.2024-11-07T00-52-20Z}
+    command: server /data
+    environment: {MINIO_ROOT_USER: "${S3_ACCESS_KEY}", MINIO_ROOT_PASSWORD: "${S3_SECRET_KEY}"}
+    volumes: [miniodata:/data]
+
+  keycloak:
+    <<: *restart
+    image: ${IMG_KEYCLOAK:-quay.io/keycloak/keycloak:26.0}
+    command: ["start", "--import-realm"]
+    depends_on: {db-init: {condition: service_completed_successfully}}
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: "${KC_DB_PASSWORD}"
+      KC_HOSTNAME: "${RC_SCHEME}://id.${RC_DOMAIN}"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KC_ADMIN_PASSWORD}"
+    volumes: ["./realm:/opt/keycloak/data/import:ro"]
+
+  api:
+    <<: *restart
+    build: {context: ../.., dockerfile: deploy/docker/Dockerfile.dotnet, target: api}
+    image: retailcloud/api:${RC_VERSION:-local}
+    depends_on:
+      migrator: {condition: service_completed_successfully}
+      keycloak: {condition: service_started}
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__Main: "Host=postgres;Database=retailcloud;Username=rc_app_login;Password=${PG_APP_PASSWORD}"
+      Auth__Merchant__Authority: "${RC_SCHEME}://id.${RC_DOMAIN}/realms/merchant"
+      Auth__Merchant__Audience: merchant-api
+      Auth__Merchant__RequireHttpsMetadata: "${RC_REQUIRE_HTTPS}"
+      Auth__Customer__Key: "${CUSTOMER_TOKEN_KEY}"
+      CustomerIdentity__EncryptionKey: "${CUSTOMER_ENC_KEY}"
+      CustomerIdentity__IndexKey: "${CUSTOMER_INDEX_KEY}"
+      Receivables__EncryptionKey: "${CREDIT_ENC_KEY}"
+      Receivables__IndexKey: "${CREDIT_INDEX_KEY}"
+      Storage__ServiceUrl: "${S3_URL}"
+      Storage__Bucket: retailcloud
+      Storage__AccessKey: "${S3_ACCESS_KEY}"
+      Storage__SecretKey: "${S3_SECRET_KEY}"
+      Network__TrustedProxies: "*"            # only the two BFF containers can reach the API (no published port)
+      Portal__BaseUrl: "${RC_SCHEME}://app.${RC_DOMAIN}"
+      Receipts__PublicBaseUrl: "${RC_SCHEME}://admin.${RC_DOMAIN}"
+      Observability__MetricsToken: "${METRICS_TOKEN}"
+      Notifications__Otp__DemoLogCodes: "${RC_DEMO_OTP}"
+    healthcheck: {test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q ok <&3'"], interval: 10s, retries: 12, start_period: 20s}
+
+  workers:
+    <<: *restart
+    build: {context: ../.., dockerfile: deploy/docker/Dockerfile.dotnet, target: workers}
+    image: retailcloud/workers:${RC_VERSION:-local}
+    depends_on: {migrator: {condition: service_completed_successfully}}
+    environment:
+      DOTNET_ENVIRONMENT: Production
+      ConnectionStrings__Main: "Host=postgres;Database=retailcloud;Username=rc_worker_login;Password=${PG_WORKER_PASSWORD}"
+      Storage__ServiceUrl: "${S3_URL}"
+      Storage__Bucket: retailcloud
+      Storage__AccessKey: "${S3_ACCESS_KEY}"
+      Storage__SecretKey: "${S3_SECRET_KEY}"
+      CustomerIdentity__EncryptionKey: "${CUSTOMER_ENC_KEY}"
+      CustomerIdentity__IndexKey: "${CUSTOMER_INDEX_KEY}"
+      Observability__MetricsPort: "9464"
+      Observability__MetricsToken: "${METRICS_TOKEN}"
+
+  admin:
+    <<: *restart
+    build: {context: ../.., dockerfile: deploy/docker/Dockerfile.web, args: {APP: merchant-admin}}
+    image: retailcloud/merchant-admin:${RC_VERSION:-local}
+    depends_on: {api: {condition: service_healthy}}
+    environment:
+      KC_ISSUER: "${RC_SCHEME}://id.${RC_DOMAIN}/realms/merchant"
+      KC_CLIENT_ID: rc-bff-merchant
+      KC_CLIENT_SECRET: "${KC_CLIENT_SECRET}"
+      APP_URL: "${RC_SCHEME}://admin.${RC_DOMAIN}"
+      API_URL: http://api:8080
+      COOKIE_SECURE: "${RC_COOKIE_SECURE}"
+      SESSION_STORE: valkey
+      VALKEY_URL: redis://valkey:6379
+      SESSION_ENC_KEY: "${SESSION_ENC_KEY}"
+
+  portal:
+    <<: *restart
+    build: {context: ../.., dockerfile: deploy/docker/Dockerfile.web, args: {APP: customer-portal}}
+    image: retailcloud/customer-portal:${RC_VERSION:-local}
+    depends_on: {api: {condition: service_healthy}}
+    environment:
+      APP_URL: "${RC_SCHEME}://app.${RC_DOMAIN}"
+      API_URL: http://api:8080
+      COOKIE_SECURE: "${RC_COOKIE_SECURE}"
+
+  caddy:
+    <<: *restart
+    image: ${IMG_CADDY:-caddy:2}
+    ports: ["${RC_HTTP_PORT:-80}:80", "${RC_HTTPS_PORT:-443}:443"]
+    environment: {RC_DOMAIN: "${RC_DOMAIN}", RC_SITE_PREFIX: "${RC_SITE_PREFIX}"}
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data"]
+    depends_on: [keycloak, admin, portal]
+    # the containers reach the public names through the proxy, so the token issuer is the same address for the browser and for the servers
+    networks:
+      default:
+        aliases: ["id.${RC_DOMAIN}", "admin.${RC_DOMAIN}", "app.${RC_DOMAIN}"]
+
+volumes: {pgdata: {}, miniodata: {}, caddydata: {}}
