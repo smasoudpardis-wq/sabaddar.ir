@@ -14,6 +14,6 @@ IMAGES=$($C config --images | sort -u)
 echo "saving: $IMAGES"
 # shellcheck disable=SC2086
 docker save $IMAGES | gzip > "$ROOT/retailcloud-images.tar.gz"
-tar -C "$ROOT" -czf "$ROOT/retailcloud-deploy.tar.gz" deploy/docker docs/05-data/sql/00_bootstrap_superuser.sql src/backend/dev/keycloak/merchant-realm.json \
-  --exclude='deploy/docker/.env' --exclude='deploy/docker/realm'
+tar -C "$ROOT" --exclude='deploy/docker/.env' --exclude='deploy/docker/realm' -czf "$ROOT/retailcloud-deploy.tar.gz" \
+  deploy/docker docs/05-data/sql/00_bootstrap_superuser.sql src/backend/dev/keycloak/merchant-realm.json
 ls -lh "$ROOT"/retailcloud-images.tar.gz "$ROOT"/retailcloud-deploy.tar.gz
