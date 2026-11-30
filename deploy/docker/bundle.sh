@@ -7,9 +7,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(cd ../.. && pwd)"
 E=.env.example
-C="docker compose -f compose.staging.yaml --env-file $E --profile storage"
+C="docker compose -f compose.staging.yaml --env-file $E"
 $C build
-$C pull postgres valkey minio keycloak caddy
+$C pull postgres valkey keycloak caddy   # no object store in the default bundle (see README)
 IMAGES=$($C config --images | sort -u)
 echo "saving: $IMAGES"
 # shellcheck disable=SC2086

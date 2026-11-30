@@ -14,7 +14,7 @@ case "${1:-}" in
     [ -f .env ] && { echo ".env exists; remove it to start over"; exit 1; }
     if $LOCAL; then SCHEME=http; PREFIX=http://; HTTPS=false; COOKIE=false; else SCHEME=https; PREFIX=; HTTPS=true; COOKIE=true; fi
     SECRET=$(pw)
-    S3=http://minio:9000; PROFILES=storage; $LOCAL && { S3=; PROFILES=; }
+    S3=; PROFILES=   # object storage is off by default: the MinIO image is no longer published on the usual registries
     sed -e "s|^RC_DOMAIN=.*|RC_DOMAIN=$DOMAIN|" -e "s|^RC_SCHEME=.*|RC_SCHEME=$SCHEME|" -e "s|^RC_SITE_PREFIX=.*|RC_SITE_PREFIX=$PREFIX|" \
         -e "s|^S3_URL=.*|S3_URL=$S3|" -e "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=$PROFILES|" -e "s|^RC_REQUIRE_HTTPS=.*|RC_REQUIRE_HTTPS=$HTTPS|" -e "s|^RC_COOKIE_SECURE=.*|RC_COOKIE_SECURE=$COOKIE|" \
         -e "s|^PG_SUPERUSER_PASSWORD=.*|PG_SUPERUSER_PASSWORD=$(pw)|" -e "s|^PG_MIGRATOR_PASSWORD=.*|PG_MIGRATOR_PASSWORD=$(pw)|" \
