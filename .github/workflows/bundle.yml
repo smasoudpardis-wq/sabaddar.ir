@@ -1,0 +1,26 @@
+# Builds the Docker images and the two files for a server that cannot reach any registry (deploy/docker/README.md, "سرور داخل ایران").
+# Runs when the deployment files change, on a bundle-* tag, or by hand (a manual run needs this file on the default branch).
+# Download the two files from the run's "Artifacts" and copy them to the server.
+name: bundle
+on:
+  workflow_dispatch:
+  push:
+    tags: ["bundle-*"]
+    branches: ["claude/**"]
+    paths: ["deploy/docker/**", ".github/workflows/bundle.yml"]
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the images and write the bundle
+        run: deploy/docker/bundle.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retailcloud-bundle
+          path: |
+            retailcloud-images.tar.gz
+            retailcloud-deploy.tar.gz
+          retention-days: 14
+          compression-level: 0
