@@ -55,6 +55,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Auth:Platform:Authority", PlatformIssuer);
         builder.UseSetting("Auth:Platform:Audience", PlatformAudience);
         builder.UseSetting("Auth:Customer:Key", CustomerKey);
+        builder.UseSetting("RateLimit:IpPerMinute", "1000000");   // every test shares one address; US-181 has its own low-limit factory
+        builder.UseSetting("RateLimit:UserPerMinute", "1000000");
+        builder.UseSetting("RateLimit:TenantPerMinute", "1000000");
         builder.UseSetting("CustomerIdentity:EncryptionKey", CustomerKey);
         builder.UseSetting("CustomerIdentity:IndexKey", CustomerIndexKey);
         builder.UseSetting("Receivables:EncryptionKey", CustomerKey);

@@ -60,7 +60,7 @@ else if (builder.Configuration["Notifications:Sms:BaseUrl"] is { Length: > 0 } s
             ? new RetailCloud.Workers.GlobalCustomerResolver(sp.GetRequiredService<RetailCloud.BuildingBlocks.Application.IUnitOfWork>(), links)   // US-144: the number is read from the verified contact only when sending (DI-064)
             : new RetailCloud.Notifications.Infrastructure.NoAddressResolver());   // without the customer keys no number can be read: every message ends Undeliverable, honestly
     builder.Services.AddSingleton<RetailCloud.Notifications.Application.INotificationChannel>(sp => new RetailCloud.Notifications.Infrastructure.HttpSmsChannel(
-        new HttpClient { Timeout = TimeSpan.FromSeconds(10) }, sms, sp.GetRequiredService<RetailCloud.Notifications.Application.IRecipientAddressResolver>()));
+        RetailCloud.BuildingBlocks.Infrastructure.EgressHttp.Create(builder.Configuration, TimeSpan.FromSeconds(10), smsUrl), sms, sp.GetRequiredService<RetailCloud.Notifications.Application.IRecipientAddressResolver>()));
 }
 
 builder.Services.AddSingleton<OracleRunner>();

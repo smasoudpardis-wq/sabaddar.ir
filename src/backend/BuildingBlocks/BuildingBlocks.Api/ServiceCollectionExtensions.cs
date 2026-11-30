@@ -141,11 +141,23 @@ public static class ServiceCollectionExtensions
             .AddPolicy(PlatformCatalogPolicy, p => p.AddAuthenticationSchemes(PlatformScheme).RequireAuthenticatedUser()
                 .RequireClaim("acr", MfaPolicy.MfaAcr).RequireAssertion(c => HasRealmRole(c.User, "CatalogModerator")));
         services.AddMemoryCache();
+        // NFR-SEC-008: no origin is allowed unless Cors:AllowedOrigins lists it (read when the host is built, so the policy always matches the pipeline below)
+        services.AddCors();
+        services.AddOptions<Microsoft.AspNetCore.Cors.Infrastructure.CorsOptions>().Configure<IConfiguration>((o, cfg) =>
+        {
+            if (Hardening.AllowedOrigins(cfg) is { Length: > 0 } origins)
+            {
+                o.AddPolicy(Hardening.CorsPolicy, p => p.WithOrigins(origins).WithMethods("GET", "POST", "PUT", "PATCH", "DELETE")
+                    .WithHeaders("Authorization", "Content-Type", "Idempotency-Key", RequestContextMiddleware.TenantHeader).SetPreflightMaxAge(TimeSpan.FromMinutes(10)));
+            }
+        });
+
         services.AddScoped<RequestContext>();
         // Brute-force bounds for guessable secrets (D07 x-rate-limit): pairing codes, invitation links. Per identity.
         services.AddRateLimiter(o =>
         {
             o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            o.GlobalLimiter = Hardening.GlobalLimiter(configuration);
             o.OnRejected = async (ctx, ct) =>
             {
                 ctx.HttpContext.Response.Headers.RetryAfter =
@@ -210,8 +222,10 @@ public static class ServiceCollectionExtensions
     public static WebApplication UseRetailCloudApi(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
+        app.UseMiddleware<SecurityHeadersMiddleware>();
         app.UseExceptionHandler();
         app.UseStatusCodePages();
+        if (Hardening.AllowedOrigins(app.Configuration) is { Length: > 0 }) app.UseCors(Hardening.CorsPolicy);
         app.UseAuthentication();
         app.UseMiddleware<RequestContextMiddleware>();
         app.UseAuthorization();

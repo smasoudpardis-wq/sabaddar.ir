@@ -1,0 +1,150 @@
+using System.Net;
+using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
+using RetailCloud.BuildingBlocks.Api;
+
+namespace RetailCloud.Api.Tests;
+
+/// <summary>US-181 / NFR-SEC-004, 007, 008 / SEC-T-001, SEC-T-015: headers on every answer, CORS only for listed origins, a ceiling per caller, a cap on the body.</summary>
+public sealed class HardeningTests : IClassFixture<ApiFactory>
+{
+    private readonly ApiFactory _factory;
+
+    public HardeningTests(ApiFactory factory) => _factory = factory;
+
+    private sealed class Env(string name) : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = name;
+
+        public string ApplicationName { get; set; } = "t";
+
+        public string ContentRootPath { get; set; } = ".";
+
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+
+    private sealed class SizeFeature : IHttpMaxRequestBodySizeFeature
+    {
+        public bool IsReadOnly => false;
+
+        public long? MaxRequestBodySize { get; set; } = 30_000_000;
+    }
+
+    /// <summary>A response that runs its OnStarting callbacks when asked (the default feature never starts).</summary>
+    private sealed class Resp : HttpResponseFeature
+    {
+        private readonly List<(Func<object, Task> Callback, object State)> _callbacks = [];
+
+        public override void OnStarting(Func<object, Task> callback, object state) => _callbacks.Add((callback, state));
+
+        public async Task StartAsync()
+        {
+            foreach ((Func<object, Task> cb, object state) in _callbacks) await cb(state);
+        }
+    }
+
+    private static async Task<DefaultHttpContext> Run(string environment, string path = "/")
+    {
+        var ctx = new DefaultHttpContext();
+        var resp = new Resp();
+        ctx.Features.Set<IHttpResponseFeature>(resp);
+        ctx.Features.Set<IHttpMaxRequestBodySizeFeature>(new SizeFeature());
+        ctx.Request.Path = path;
+        await new SecurityHeadersMiddleware(_ => Task.CompletedTask, new Env(environment)).InvokeAsync(ctx);
+        await resp.StartAsync();
+        return ctx;
+    }
+
+    [DbFact]
+    public async Task Every_answer_says_it_is_data_not_a_page_and_is_never_cached()
+    {
+        foreach (string path in new[] { "/health", "/api/v1/pos/sales/" + Guid.NewGuid(), "/no/such/route" })
+        {
+            HttpResponseMessage r = await _factory.CreateClient().GetAsync(path);
+            Assert.Equal("nosniff", r.Headers.GetValues("X-Content-Type-Options").Single());
+            Assert.Equal("DENY", r.Headers.GetValues("X-Frame-Options").Single());
+            Assert.Equal("no-referrer", r.Headers.GetValues("Referrer-Policy").Single());
+            Assert.Contains("frame-ancestors 'none'", r.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
+            Assert.Equal("no-store", r.Headers.GetValues("Cache-Control").Single());
+        }
+    }
+
+    [Fact]
+    public async Task Outside_development_the_answer_also_demands_https_and_the_body_is_capped()
+    {
+        DefaultHttpContext prod = await Run("Production");
+        Assert.Contains("max-age=31536000", prod.Response.Headers.StrictTransportSecurity.ToString(), StringComparison.Ordinal);
+        Assert.Equal(Hardening.MaxBodyBytes, prod.Features.Get<IHttpMaxRequestBodySizeFeature>()!.MaxRequestBodySize);
+        Assert.Equal(Hardening.MaxImportBodyBytes, (await Run("Production", "/api/v1/settlements/imports")).Features.Get<IHttpMaxRequestBodySizeFeature>()!.MaxRequestBodySize);
+        Assert.False((await Run("Development")).Response.Headers.ContainsKey("Strict-Transport-Security"));
+    }
+
+    private HttpClient WithLimits(params (string Key, string Value)[] settings) =>
+        _factory.WithWebHostBuilder(b => b.ConfigureAppConfiguration((_, cfg) => cfg.AddInMemoryCollection(settings.ToDictionary(s => s.Key, s => (string?)s.Value)))).CreateClient();
+
+    private static async Task<HttpResponseMessage> Preflight(HttpClient c, string origin)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Options, "/api/v1/pos/sales");
+        req.Headers.Add("Origin", origin);
+        req.Headers.Add("Access-Control-Request-Method", "POST");
+        return await c.SendAsync(req);
+    }
+
+    [DbFact]
+    public async Task No_browser_origin_is_allowed_unless_it_is_configured_and_then_only_that_one()
+    {
+        HttpResponseMessage closed = await Preflight(_factory.CreateClient(), "https://evil.example");
+        Assert.False(closed.Headers.Contains("Access-Control-Allow-Origin"));
+
+        HttpClient c = WithLimits(("Cors:AllowedOrigins", "https://admin.example"));
+        Assert.Equal("https://admin.example", (await Preflight(c, "https://admin.example")).Headers.GetValues("Access-Control-Allow-Origin").Single());
+        Assert.False((await Preflight(c, "https://evil.example")).Headers.Contains("Access-Control-Allow-Origin"));
+    }
+
+    [DbFact]
+    public async Task One_address_cannot_ask_without_end_but_health_checks_always_answer()
+    {
+        HttpClient c = WithLimits(("RateLimit:IpPerMinute", "3"));
+        var codes = new List<HttpStatusCode>();
+        for (int i = 0; i < 5; i++) { HttpResponseMessage x = await c.GetAsync("/api/v1/r/" + new string('a', 24)); codes.Add(x.StatusCode); }
+        Assert.Equal([false, false, false, true, true], codes.Select(x => x == HttpStatusCode.TooManyRequests));
+        HttpResponseMessage limited = await c.GetAsync("/api/v1/r/" + new string('a', 24));
+        Assert.True(limited.Headers.RetryAfter is not null);
+        Assert.Equal("rate-limited", System.Text.Json.JsonDocument.Parse(await limited.Content.ReadAsStringAsync()).RootElement.GetProperty("code").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/health")).StatusCode);
+    }
+
+    private static DefaultHttpContext Caller(string? sub, string? tenant)
+    {
+        var ctx = new DefaultHttpContext { RequestServices = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(new Microsoft.Extensions.DependencyInjection.ServiceCollection()) };
+        if (sub is not null) ctx.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity([new System.Security.Claims.Claim("sub", sub), new System.Security.Claims.Claim("iss", "i")], "t"));
+        if (tenant is not null) ctx.Request.Headers[RequestContextMiddleware.TenantHeader] = tenant;
+        ctx.Request.Path = "/api/v1/x";
+        return ctx;
+    }
+
+    private static int Permitted(System.Threading.RateLimiting.PartitionedRateLimiter<HttpContext> limiter, Func<DefaultHttpContext> caller, int attempts) =>
+        Enumerable.Range(0, attempts).Count(_ => { using var lease = limiter.AttemptAcquire(caller()); return lease.IsAcquired; });
+
+    [Fact]
+    public void A_signed_in_user_a_store_and_an_address_each_have_a_ceiling_of_their_own()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RateLimit:UserPerMinute"] = "2", ["RateLimit:TenantPerMinute"] = "4", ["RateLimit:IpPerMinute"] = "100",
+        }).Build();
+        var limiter = Hardening.GlobalLimiter(config);
+        Assert.Equal(2, Permitted(limiter, () => Caller("u1", null), 5));                      // the user's own
+        Assert.Equal(2, Permitted(limiter, () => Caller("u2", null), 5));                      // another user is not slowed by u1
+        Assert.Equal(4, Permitted(limiter, () => Caller(null, "store-1"), 9));                  // the store's, whoever asks
+        var health = Caller(null, null);
+        health.Request.Path = "/health";
+        Assert.Equal(50, Enumerable.Range(0, 50).Count(_ => { using var l = limiter.AttemptAcquire(health); return l.IsAcquired; }));
+    }
+}

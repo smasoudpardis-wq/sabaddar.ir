@@ -42,7 +42,7 @@ OpenFoodFactsOptions offOptions = builder.Configuration.GetSection("Catalog:Open
 builder.Services.AddSingleton(offOptions);
 builder.Services.AddSingleton<ICatalogProvider>(_ =>
 {
-    var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };   // each lookup has its own deadline
+    var http = RetailCloud.BuildingBlocks.Infrastructure.EgressHttp.Create(builder.Configuration, Timeout.InfiniteTimeSpan, offOptions.BaseAddress.ToString());   // each lookup has its own deadline; US-181: only the configured host
     http.DefaultRequestHeaders.UserAgent.ParseAdd("RetailCloud/1.0 (catalog lookup)");
     return new OpenFoodFactsProvider(http, offOptions);
 });
@@ -66,7 +66,7 @@ builder.Services.AddSingleton<IRetention, RetailCloud.Platform.Infrastructure.Po
         if (builder.Configuration["Notifications:Sms:BaseUrl"] is { Length: > 0 } smsUrl)
         {
             builder.Services.AddSingleton<IOtpSender>(_ => new RetailCloud.Api.SmsOtpSender(
-                new RetailCloud.Notifications.Infrastructure.HttpSmsChannel(new HttpClient { Timeout = TimeSpan.FromSeconds(10) },
+                new RetailCloud.Notifications.Infrastructure.HttpSmsChannel(RetailCloud.BuildingBlocks.Infrastructure.EgressHttp.Create(builder.Configuration, TimeSpan.FromSeconds(10), smsUrl),
                     new RetailCloud.Notifications.Infrastructure.SmsProviderOptions(smsUrl, builder.Configuration["Notifications:Sms:ApiKey"] ?? "", builder.Configuration["Notifications:Sms:SenderLine"] ?? ""),
                     new RetailCloud.Api.TelRefResolver())));
         }
