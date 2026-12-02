@@ -6,7 +6,7 @@
 #        --single-host : only <domain> (panel + Keycloak under /idp) and www.<domain> (customer portal): fits a certificate for just those two names
 #        --local       : http, for a trial on your own computer (use a *.localhost domain)
 #   ./deploy.sh use-cert <fullchain.pem> <private-key.pem>   serve HTTPS with your own certificate instead of the automatic one
-#   ./deploy.sh up | up-offline | status | logs [service] | demo-code | down | reset (DELETES all data)
+#   ./deploy.sh up | up-offline | seed-demo | status | logs [service] | demo-code | down | reset (DELETES all data)
 set -euo pipefail
 cd "$(dirname "$0")"
 C="docker compose -f compose.staging.yaml --env-file .env"
@@ -70,6 +70,7 @@ case "${1:-}" in
     ;;
   up) $C up -d --build ;;
   up-offline) $C up -d --no-build --pull never ;;   # images loaded by load-images.sh (no registry needed)
+  seed-demo) $C --profile seed run --rm --no-deps seeder ;;   # a sample store with products, sales, customers and credit; safe to repeat (it skips if present)
   status) $C ps ;;
   logs) shift; $C logs --tail 200 -f "$@" ;;
   demo-code) $C logs --tail 50 api | grep "DEMO OTP" | tail -5 ;;

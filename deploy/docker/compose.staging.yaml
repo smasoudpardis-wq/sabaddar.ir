@@ -114,6 +114,25 @@ services:
       Observability__MetricsPort: "9464"
       Observability__MetricsToken: "${METRICS_TOKEN}"
 
+  seeder:
+    profiles: [seed]        # only for `deploy.sh seed-demo`: fills a sample store with data (runs once, then exits)
+    build: {context: ../.., dockerfile: deploy/docker/Dockerfile.dotnet, target: seeder}
+    image: retailcloud/seeder:${RC_VERSION:-local}
+    restart: "no"
+    depends_on:
+      api: {condition: service_healthy}
+      workers: {condition: service_started}
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__Main: "Host=postgres;Database=retailcloud;Username=rc_app_login;Password=${PG_APP_PASSWORD};GSS Encryption Mode=Disable"
+      Auth__Customer__Key: "${CUSTOMER_TOKEN_KEY}"
+      CustomerIdentity__EncryptionKey: "${CUSTOMER_ENC_KEY}"
+      CustomerIdentity__IndexKey: "${CUSTOMER_INDEX_KEY}"
+      Receivables__EncryptionKey: "${CREDIT_ENC_KEY}"
+      Receivables__IndexKey: "${CREDIT_INDEX_KEY}"
+      Portal__BaseUrl: "${RC_PORTAL_URL}"
+      Receipts__PublicBaseUrl: "${RC_ADMIN_URL}"
+
   admin:
     <<: *restart
     build: {context: ../.., dockerfile: deploy/docker/Dockerfile.web, args: {APP: merchant-admin}}
