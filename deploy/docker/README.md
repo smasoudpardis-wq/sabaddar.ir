@@ -62,5 +62,18 @@ docker compose -f compose.staging.yaml --env-file .env restart caddy   # اگر 
 - پشتیبان‌گیری: Volumeهای `pgdata` و `miniodata`. `.env` را جدا و امن نگه دارید؛ **کلیدهای رمزنگاری فقط همان‌جاست** و بدون آن شماره‌های مشتریان قابل خواندن نیست.
 - ارتقا: `git pull && ./deploy.sh up` (Migrator پیش از API اجرا می‌شود).
 
+## به‌روزرسانی یک نصب موجود (داده‌ها حفظ می‌شوند)
+۱. فایل `retailcloud-bundle` تازه را از آرتیفکت Workflow بگیرید و `retailcloud-images.tar.gz` و `retailcloud-deploy.tar.gz` را به سرور بفرستید.
+۲. روی سرور:
+```bash
+cd /root && mkdir -p new && tar xzf retailcloud-deploy.tar.gz -C new
+cp new/deploy/docker/*.sh new/deploy/docker/*.yaml new/deploy/docker/*.py new/deploy/docker/.env.example sabaddar.ir/deploy/docker/
+cd sabaddar.ir/deploy/docker
+bash load-images.sh /root/retailcloud-images.tar.gz
+grep -q ^RC_DEMO_FIXED_OTP .env || echo "RC_DEMO_FIXED_OTP=123456" >> .env    # فقط دمو: کد ورود مشتری همیشه ۱۲۳۴۵۶
+bash deploy.sh up-offline
+```
+`up-offline` فقط سرویس‌هایی را که تصویرشان عوض شده دوباره می‌سازد؛ پایگاه داده و `.env` دست نمی‌خورد.
+
 ## محدودیت‌های این نسخه
 ذخیره‌ساز S3 (MinIO) پیش‌فرض **خاموش** است، چون تصویر MinIO دیگر روی رجیستری‌های رایج منتشر نمی‌شود؛ بدون آن «خروجی داده‌ی فروشگاه» (Export) کار نمی‌کند. اگر تصویر S3 دارید: `COMPOSE_PROFILES=storage`، `IMG_MINIO=...` و `S3_URL=http://minio:9000` را در `.env` بگذارید. یک ماشین و بدون Failover؛ بدون پیامک، درگاه پرداخت و سامانهٔ مؤدیان؛ ثبت‌نام آزاد Keycloak روشن است (`RC_ALLOW_SIGNUP`)؛ OpenBao وجود ندارد (رمزها در `.env`)؛ ایمیل تأیید ارسال نمی‌شود.
