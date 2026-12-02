@@ -137,6 +137,7 @@ builder.Services.AddRetailCloudTelemetry(builder.Configuration, "retailcloud-api
 var metricsRegistry = new RetailCloud.BuildingBlocks.Application.PrometheusRegistry();
 
 var app = builder.Build();
+if (builder.Configuration["Notifications:Otp:DemoFixedCode"] is { Length: 6 }) Console.Error.WriteLine("WARNING DEMO MODE: customer sign-in accepts the fixed code from Notifications:Otp:DemoFixedCode. Never use this with real customers.");
 app.UseRetailCloudApi();
 
 // ---------------- AUD-001..003 (US-031): who/where from the validated request; written inside each operation's transaction.
@@ -1134,7 +1135,8 @@ async Task<IResult> StartOtpFor(string phone, IUnitOfWork uow, HttpContext http,
 {
     var sp = http.RequestServices;
     if (sp.GetService<IContactProtector>() is not { } protector || sp.GetService<IOtpSender>() is not { } sender) return CustomerAuthOff(http);
-    string code = OtpCode.Generate();
+    // DEMO ONLY: a fixed code (Notifications:Otp:DemoFixedCode, six digits) lets a tester sign in to the customer portal without an SMS provider; never for real customers
+    string code = http.RequestServices.GetRequiredService<IConfiguration>()["Notifications:Otp:DemoFixedCode"] is { Length: 6 } demo && demo.All(char.IsAsciiDigit) ? demo : OtpCode.Generate();
     byte[] phoneHash = protector.Hash("phone", phone);
     OtpStart start = await uow.ExecuteWithoutTenantAsync(null, (s, c) => sp.GetRequiredService<IOtpChallenges>().StartAsync(s, phoneHash,
         protector.Hash("ip", ClientIp(http) ?? "unknown"), protector.Hash("otp", code + ":" + Convert.ToHexString(phoneHash)), protector.Protect(phone),

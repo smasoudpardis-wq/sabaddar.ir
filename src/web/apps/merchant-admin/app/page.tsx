@@ -1,6 +1,8 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { Onboarding } from './onboarding';
+import { NAV } from '@/lib/nav';
+import { Icon } from './icons';
 
 type Membership = { tenantId: string; tenantName: string; roles: string[]; mfaRequired: boolean };
 type Me = { displayName: string; memberships: Membership[]; activeTenantId: string | null; mfaSatisfied: boolean; terminal: { id: string } | null };
@@ -99,32 +101,44 @@ export default function Home() {
   if (me === null) return <p>در حال بارگذاری…</p>;
   if (me === 'locked')
     return (
-      <form onSubmit={(e) => void unlock(e)} data-testid="lock-screen">
+      <form onSubmit={(e) => void unlock(e)} data-testid="lock-screen" style={{ margin: '8vh auto 0', textAlign: 'center' }}>
         <h1>صندوق قفل است</h1>
+        <p>برای ادامه، رمز کوتاه (PIN) خود را وارد کنید.</p>
         <input name="pin" inputMode="numeric" autoComplete="off" pattern="[0-9]{4,6}" maxLength={6} required value={pin}
-          onChange={(e) => setPin(e.target.value)} aria-label="PIN" style={{ fontSize: 24, letterSpacing: 8 }} />
-        <button type="submit" data-testid="unlock" style={{ minHeight: 44 }}>باز کردن</button>
-        {error && <p role="alert" data-testid="lock-error">{error}</p>}
+          onChange={(e) => setPin(e.target.value)} aria-label="PIN" style={{ fontSize: 24, letterSpacing: 8, textAlign: 'center' }} />
+        <button type="submit" data-testid="unlock" style={{ minHeight: 44, marginTop: 12 }}>باز کردن</button>
+        {error && <p role="alert" data-testid="lock-error" style={{ marginTop: 12 }}>{error}</p>}
       </form>
     );
   if (me === 'new-user') return <Onboarding />;
   if (me === 'anonymous')
     return (
-      <section>
+      <section className="landing">
+        <span className="brand-mark" aria-hidden="true">R</span>
         <h1>RetailCloud</h1>
-        <a href="/auth/login" data-testid="login">ورود</a>
+        <p>سامانهٔ مدیریت فروشگاه: صندوق، انبار، نسیه و حسابداری در یک‌جا.</p>
+        <a href="/auth/login" data-testid="login" className="btn">ورود به پنل</a>
       </section>
     );
   return (
     <section>
-      <h1 data-testid="welcome">خوش آمدید، {me.displayName}</h1>
-      <p data-testid="mfa-state">{me.mfaSatisfied ? 'ورود دومرحله‌ای: تأییدشده' : 'ورود با رمز عبور'}</p>
-      <h2>فروشگاه‌های من</h2>
+      <div className="hero">
+        <h1 data-testid="welcome">خوش آمدید، {me.displayName}</h1>
+        <p data-testid="mfa-state">{me.mfaSatisfied ? 'ورود دومرحله‌ای: تأییدشده' : 'ورود با رمز عبور'}</p>
+        {tenant && (
+          <div className="chips">
+            <span className="chip">{PLANS[tenant.plan] ?? tenant.plan}</span>
+            {tenant.trialEndsAt && <span className="chip warn">پایان دوره آزمایشی: {new Date(tenant.trialEndsAt).toLocaleDateString('fa-IR')}</span>}
+            <span className="chip">{cap(tenant.entitlements.maxBranches)} شعبه · {cap(tenant.entitlements.maxRegisters)} صندوق · {cap(tenant.entitlements.maxUsers)} کاربر</span>
+          </div>
+        )}
+      </div>
+      <h2 className="group-title">فروشگاه‌های من</h2>
       {me.memberships.length === 0 && <button onClick={() => setMe('new-user')} data-testid="new-business">ثبت کسب‌وکار جدید</button>}
-      <ul>
+      <ul className="store-pick">
         {me.memberships.map((m) => (
           <li key={m.tenantId}>
-            <button data-testid={`select-${m.tenantId}`} onClick={() => void select(m.tenantId)} style={{ minHeight: 44 }}>
+            <button data-testid={`select-${m.tenantId}`} onClick={() => void select(m.tenantId)} className={m.tenantId === me.activeTenantId ? '' : 'secondary'} style={{ minHeight: 44 }}>
               {m.tenantName}
             </button>
             {m.mfaRequired && <small> (نیازمند ورود دومرحله‌ای)</small>}
@@ -139,17 +153,30 @@ export default function Home() {
         </p>
       )}
       {tenant && (
-        <p data-testid="plan">
+        <p data-testid="plan" className="sr-plan">
           پلن: {PLANS[tenant.plan] ?? tenant.plan}
           {tenant.trialEndsAt && <> · پایان دوره آزمایشی: {new Date(tenant.trialEndsAt).toLocaleDateString('fa-IR')}</>}
           {' '}· سقف: {cap(tenant.entitlements.maxBranches)} شعبه، {cap(tenant.entitlements.maxRegisters)} صندوق، {cap(tenant.entitlements.maxUsers)} کاربر
         </p>
       )}
       {error && <p role="alert" data-testid="error">{MESSAGES[error] ?? error}</p>}
-      {tenant && <p><a href="/users" data-testid="users-link">کاربران و دعوت همکار</a> · <a href="/branches" data-testid="branches-link">شعب</a> · <a href="/terminals" data-testid="terminals-link">دستگاه‌ها</a> · <a href="/approvals" data-testid="approvals-link">تأییدها</a> · <a href="/audit" data-testid="audit-link">سابقه ممیزی</a> · <a href="/exports" data-testid="exports-link">خروجی داده‌ها</a> · <a href="/support-access" data-testid="support-link">دسترسی پشتیبانی</a> · <a href="/products" data-testid="products-link">کالاها</a> · <a href="/weighted-barcodes" data-testid="weighted-link">بارکد وزنی</a> · <a href="/discounts" data-testid="discounts-link">تخفیف‌ها</a> · <a href="/pos" data-testid="pos-link">صندوق فروش</a> · <a href="/receipts" data-testid="receipts-link">رسید خرید</a> · <a href="/settlements" data-testid="settlements-link">پرداخت و برگشت از خرید</a> · <a href="/journals" data-testid="journals-link">اسناد حسابداری</a> · <a href="/card-settlements" data-testid="card-settlements-link">تسویه کارتخوان</a> · <a href="/accounting-reports" data-testid="accounting-reports-link">گزارش‌های حسابداری</a> · <a href="/reports" data-testid="reports-link">گزارش فروش و موجودی</a> · <a href="/receipt-template" data-testid="receipt-template-link">قالب فاکتور</a> · <a href="/integrations" data-testid="integrations-link">کلیدهای اتصال</a> <a href="/retention" data-testid="retention-link">مدت نگهداری داده</a> <a href="/sms-templates" data-testid="sms-templates-link">متن پیامک‌ها</a> <a href="/store-qr" data-testid="store-qr-link">QR پیشخوان</a> <a href="/credit-accounts" data-testid="credit-accounts-link">حساب‌های اعتباری</a> <a href="/credit-policy" data-testid="credit-policy-link">یادآوری و مسدودی نسیه</a> · <a href="/adjustments" data-testid="adjustments-link">تعدیل موجودی</a> · <a href="/transfers" data-testid="transfers-link">انتقال بین انبارها</a> · <a href="/low-stock" data-testid="low-stock-link">موجودی کم</a> · <a href="/counts" data-testid="counts-link">انبارگردانی</a></p>}
-      {me.terminal && <button onClick={() => void lock()} data-testid="lock" style={{ minHeight: 44 }}>قفل صندوق</button>}
-      <p><a href="/sessions" data-testid="sessions-link">دستگاه‌های واردشده</a></p>
-      <button onClick={() => void logout()} data-testid="logout" style={{ minHeight: 44 }}>خروج</button>
+      {tenant && NAV.map((g) => (
+        <div key={g.title}>
+          <h2 className="group-title">{g.title}</h2>
+          <div className="tiles">
+            {g.items.map((it) => (
+              <a key={it.href} className="tile" href={it.href} data-testid={it.testid}>
+                <span className="tile-icon"><Icon name={it.icon} size={22} /></span>
+                <span><span className="tile-name">{it.label}</span><span className="tile-desc">{it.desc}</span></span>
+              </a>
+            ))}
+          </div>
+        </div>
+      ))}
+      <div style={{ display: 'flex', gap: 10, marginTop: 28, flexWrap: 'wrap' }}>
+        {me.terminal && <button onClick={() => void lock()} data-testid="lock" className="secondary" style={{ minHeight: 44 }}>قفل صندوق</button>}
+        <button onClick={() => void logout()} data-testid="logout" className="secondary" style={{ minHeight: 44 }}>خروج</button>
+      </div>
     </section>
   );
 }

@@ -94,6 +94,7 @@ services:
       Receipts__PublicBaseUrl: "${RC_ADMIN_URL}"
       Observability__MetricsToken: "${METRICS_TOKEN}"
       Notifications__Otp__DemoLogCodes: "${RC_DEMO_OTP}"
+      Notifications__Otp__DemoFixedCode: "${RC_DEMO_FIXED_OTP}"
     healthcheck: {test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q ok <&3'"], interval: 10s, retries: 12, start_period: 20s}
 
   workers:

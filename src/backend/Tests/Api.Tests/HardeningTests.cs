@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -178,5 +179,20 @@ public sealed class HardeningTests : IClassFixture<ApiFactory>
         Assert.Equal("getPublicReceipt", OperationCatalog.Resolve("GET", "/api/v1/r/{token}"));
         Assert.Equal("other", OperationCatalog.Resolve("GET", "/api/v1/nothing/here"));
         Assert.Equal("other", OperationCatalog.Resolve("GET", null));
+    }
+
+    [DbFact]
+    public async Task Demo_mode_gives_every_customer_the_same_sign_in_code_and_normal_mode_does_not()
+    {
+        async Task<string> CodeSent(HttpClient c)
+        {
+            c.DefaultRequestHeaders.Add("X-Forwarded-For", $"10.{Random.Shared.Next(1, 250)}.{Random.Shared.Next(1, 250)}.{Random.Shared.Next(1, 250)}");
+            string phone = "09" + Random.Shared.Next(100_000_000, 999_999_999);
+            Assert.Equal(HttpStatusCode.Created, (await c.PostAsJsonAsync("/api/v1/c/auth/otp", new { phone })).StatusCode);
+            return _factory.Otps.Latest["+98" + phone[1..]];
+        }
+
+        Assert.Equal("123456", await CodeSent(WithLimits(("Notifications:Otp:DemoFixedCode", "123456"))));
+        Assert.NotEqual("123456", await CodeSent(_factory.CreateClient()) + await CodeSent(_factory.CreateClient()));   // two random codes are never both 123456
     }
 }

@@ -9,9 +9,13 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   await headers(); // dynamic rendering so Next applies the CSP nonce to its scripts
   return (
     <html lang="fa" dir="rtl">
-      <body style={{ fontFamily: 'Tahoma, Vazirmatn, sans-serif', background: '#F7F8FA', color: '#14171C', margin: 0 }}>
+      <body>
         <a className="skip-link" href="#main">رفتن به محتوای صفحه</a>
-        <main id="main" tabIndex={-1} style={{ maxWidth: 640, margin: '0 auto', padding: 16 }}>{children}</main>
+        <header className="portal-top">
+          <a className="brand" href="/"><span className="brand-mark" aria-hidden="true">R</span><span>RetailCloud</span></a>
+          <span className="topbar-user">حساب مشتری</span>
+        </header>
+        <main id="main" tabIndex={-1} className="portal">{children}</main>
       </body>
     </html>
   );
