@@ -9,8 +9,9 @@ pat = re.compile(r"^\| ((?:OQ|PQ|SQ|DQ|BQ|AQ|SecQ|ApiQ|FQ|UQ|TQ|OpsQ|RQ)-\d{2}) 
 order = ["00-product/D01", "01-architecture/00-", "00-product/D02", "02-domain-model/D03", "01-architecture/D04",
          "05-data/D05", "03-security/D06", "04-api/README", "02-domain-model/D08", "06-ux/D09", "09-testing/D10",
          "07-operations/D11", "00-product/D12"]
+# the path breaks ties: directory listing order differs between machines, and the first definition of an id wins
 files = sorted((p for p in DOCS.rglob("*.md") if p != TARGET),
-               key=lambda p: next((i for i, o in enumerate(order) if o in str(p)), 99))
+               key=lambda p: (next((i for i, o in enumerate(order) if o in str(p)), 99), str(p)))
 reg = {}
 for p in files:
     for line in p.read_text(encoding="utf-8").splitlines():
