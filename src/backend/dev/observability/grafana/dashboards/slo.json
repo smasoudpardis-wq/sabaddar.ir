@@ -1,0 +1,73 @@
+{
+ "uid": "rc-slo",
+ "title": "SLO and error budget (D11 §4.3-6)",
+ "schemaVersion": 39,
+ "version": 1,
+ "editable": true,
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "refresh": "30s",
+ "tags": [
+  "retailcloud"
+ ],
+ "panels": [
+  {
+   "id": 1,
+   "title": "Sales API availability (30d)",
+   "type": "stat",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "1 - (sum(increase(rc_http_server_duration_seconds_count{operation=~\"finalizeSale|addSaleLine|recordTender\",status_class=\"5xx\"}[30d])) / sum(increase(rc_http_server_duration_seconds_count{operation=~\"finalizeSale|addSaleLine|recordTender\"}[30d])))",
+     "legendFormat": "availability"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 2,
+   "title": "Error budget burn (1h)",
+   "type": "timeseries",
+   "gridPos": {
+    "x": 12,
+    "y": 0,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(rate(rc_http_server_duration_seconds_count{operation=~\"finalizeSale|addSaleLine|recordTender\",status_class=\"5xx\"}[1h])) / sum(rate(rc_http_server_duration_seconds_count{operation=~\"finalizeSale|addSaleLine|recordTender\"}[1h]))) / 0.001",
+     "legendFormat": "burn rate"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short"
+    },
+    "overrides": []
+   }
+  }
+ ]
+}

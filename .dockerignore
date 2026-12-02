@@ -1,0 +1,9 @@
+**/node_modules
+**/.next
+**/bin
+**/obj
+.git
+**/dump.rdb
+**/__pycache__
+deploy/docker/.env
+deploy/docker/realm

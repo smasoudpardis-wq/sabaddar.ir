@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <ProjectReference Include="../BuildingBlocks.Application/BuildingBlocks.Application.csproj" />
+    <EmbeddedResource Include="../../../../docs/04-api/D07-operations.json" LogicalName="D07-operations.json" />
+    <InternalsVisibleTo Include="RetailCloud.Api.Tests" />
+  </ItemGroup>
+</Project>
