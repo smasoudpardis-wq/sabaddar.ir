@@ -23,10 +23,10 @@ cd /root && tar xzf retailcloud-deploy.tar.gz && cd deploy/docker
 ./deploy.sh up-offline
 ```
 
-## شروع
+## شروع (با دسترسی به رجیستری‌ها)
 ```bash
 git clone <repo> && cd <repo>/deploy/docker
-./deploy.sh init example.ir          # .env با رمزهای تصادفی و Realm کی‌کلاک را می‌سازد
+./deploy.sh init example.ir          # سه نام: id. admin. app.   (یا --single-host، پایین را ببینید)
 ./deploy.sh up                       # ساخت تصاویر و اجرا (بار اول چند دقیقه)
 ./deploy.sh status
 ```
@@ -34,6 +34,20 @@ git clone <repo> && cd <repo>/deploy/docker
 - پنل فروشنده: `https://admin.example.ir` → «ثبت‌نام» در صفحهٔ ورود Keycloak، سپس ساخت فروشگاه (راهنمای قدم‌به‌قدم و فعال‌سازی TOTP).
 - پورتال مشتری: `https://app.example.ir` → ورود با شماره موبایل. چون هنوز سرویس پیامک وصل نیست، **کد ورود در لاگ API** نوشته می‌شود: `./deploy.sh demo-code`. (فقط برای دمو؛ برای دادهٔ واقعی `RC_DEMO_OTP=false` کنید و `Notifications__Sms__*` را بدهید.)
 - مدیریت Keycloak: `https://id.example.ir` با کاربر `admin` و رمزی که `init` چاپ کرد (در `.env`: `KC_ADMIN_PASSWORD`).
+
+### فقط یک دامنه (و `www`): `--single-host`
+وقتی گواهی شما فقط برای `example.ir` و `www.example.ir` است (یا فقط همین دو نام را دارید):
+```bash
+./deploy.sh init example.ir --single-host
+```
+پنل و Keycloak روی `https://example.ir` (Keycloak زیر `/idp`) و پورتال مشتری روی `https://www.example.ir` می‌آید.
+
+### گواهی خودتان به‌جای گواهی خودکار
+```bash
+./deploy.sh use-cert /path/fullchain.pem /path/privkey.pem    # بعد از init
+docker compose -f compose.staging.yaml --env-file .env restart caddy   # اگر اجرا شده بود
+```
+گواهی باید همهٔ نام‌های لایه‌ای که انتخاب کرده‌اید را بپوشاند. فایل کلید فقط در `deploy/docker/certs/` روی سرور می‌ماند و در Git و Bundle نمی‌رود.
 
 ## امتحان روی کامپیوتر خودتان (بدون دامنه)
 نام‌های `*.localhost` در مرورگر خودکار به همین کامپیوتر می‌روند و «Secure Context» حساب می‌شوند (برای بعضی قابلیت‌های مرورگر لازم است؛ روی `http` با نام دیگر پنل خطای صفحه می‌دهد).

@@ -59,7 +59,8 @@ services:
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: "${KC_DB_PASSWORD}"
-      KC_HOSTNAME: "${RC_SCHEME}://id.${RC_DOMAIN}"
+      KC_HOSTNAME: "${RC_IDP_URL}"
+      KC_HTTP_RELATIVE_PATH: "${RC_KC_PATH}"
       KC_HTTP_ENABLED: "true"
       KC_PROXY_HEADERS: xforwarded
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
@@ -76,7 +77,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ConnectionStrings__Main: "Host=postgres;Database=retailcloud;Username=rc_app_login;Password=${PG_APP_PASSWORD};GSS Encryption Mode=Disable"
-      Auth__Merchant__Authority: "${RC_SCHEME}://id.${RC_DOMAIN}/realms/merchant"
+      Auth__Merchant__Authority: "${RC_IDP_URL}/realms/merchant"
       Auth__Merchant__Audience: merchant-api
       Auth__Merchant__RequireHttpsMetadata: "${RC_REQUIRE_HTTPS}"
       Auth__Customer__Key: "${CUSTOMER_TOKEN_KEY}"
@@ -89,8 +90,8 @@ services:
       Storage__AccessKey: "${S3_ACCESS_KEY}"
       Storage__SecretKey: "${S3_SECRET_KEY}"
       Network__TrustedProxies: "*"            # only the two BFF containers can reach the API (no published port)
-      Portal__BaseUrl: "${RC_SCHEME}://app.${RC_DOMAIN}"
-      Receipts__PublicBaseUrl: "${RC_SCHEME}://admin.${RC_DOMAIN}"
+      Portal__BaseUrl: "${RC_PORTAL_URL}"
+      Receipts__PublicBaseUrl: "${RC_ADMIN_URL}"
       Observability__MetricsToken: "${METRICS_TOKEN}"
       Notifications__Otp__DemoLogCodes: "${RC_DEMO_OTP}"
     healthcheck: {test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q ok <&3'"], interval: 10s, retries: 12, start_period: 20s}
@@ -118,10 +119,10 @@ services:
     image: retailcloud/merchant-admin:${RC_VERSION:-local}
     depends_on: {api: {condition: service_healthy}}
     environment:
-      KC_ISSUER: "${RC_SCHEME}://id.${RC_DOMAIN}/realms/merchant"
+      KC_ISSUER: "${RC_IDP_URL}/realms/merchant"
       KC_CLIENT_ID: rc-bff-merchant
       KC_CLIENT_SECRET: "${KC_CLIENT_SECRET}"
-      APP_URL: "${RC_SCHEME}://admin.${RC_DOMAIN}"
+      APP_URL: "${RC_ADMIN_URL}"
       API_URL: http://api:8080
       COOKIE_SECURE: "${RC_COOKIE_SECURE}"
       SESSION_STORE: valkey
@@ -134,7 +135,7 @@ services:
     image: retailcloud/customer-portal:${RC_VERSION:-local}
     depends_on: {api: {condition: service_healthy}}
     environment:
-      APP_URL: "${RC_SCHEME}://app.${RC_DOMAIN}"
+      APP_URL: "${RC_PORTAL_URL}"
       API_URL: http://api:8080
       COOKIE_SECURE: "${RC_COOKIE_SECURE}"
 
@@ -142,12 +143,11 @@ services:
     <<: *restart
     image: ${IMG_CADDY:-caddy:2}
     ports: ["${RC_HTTP_PORT:-80}:80", "${RC_HTTPS_PORT:-443}:443"]
-    environment: {RC_DOMAIN: "${RC_DOMAIN}", RC_SITE_PREFIX: "${RC_SITE_PREFIX}"}
-    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data"]
+    volumes: ["./caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "./certs:/certs:ro", "caddydata:/data"]
     depends_on: [keycloak, admin, portal]
     # the containers reach the public names through the proxy, so the token issuer is the same address for the browser and for the servers
     networks:
       default:
-        aliases: ["id.${RC_DOMAIN}", "admin.${RC_DOMAIN}", "app.${RC_DOMAIN}"]
+        aliases: ["${RC_ADMIN_HOST}", "${RC_PORTAL_HOST}", "${RC_IDP_ALIAS}"]
 
 volumes: {pgdata: {}, miniodata: {}, caddydata: {}}

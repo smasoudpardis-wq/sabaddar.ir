@@ -6,3 +6,5 @@ __pycache__/
 # deployment secrets and generated realm (deploy/docker)
 deploy/docker/.env
 deploy/docker/realm/
+deploy/docker/caddy/
+deploy/docker/certs/
