@@ -80,12 +80,12 @@ pre { background: var(--surface-2); border: 1px solid var(--border); border-radi
 main.bare { max-width: 880px; margin: 0 auto; padding: 24px 16px 48px; }
 
 /* ---- shell ---- */
-.shell { min-height: 100vh; display: grid; grid-template-columns: var(--side-w) 1fr; grid-template-rows: var(--top-h) 1fr; grid-template-areas: 'side top' 'side main'; }
-.topbar { grid-area: top; position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 12px; padding: 0 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.shell { min-height: 100vh; display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); grid-template-rows: var(--top-h) 1fr; grid-template-areas: 'side top' 'side main'; }
+.topbar { min-width: 0; grid-area: top; position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 12px; padding: 0 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 17px; color: var(--text); text-decoration: none; padding: 0; }
 .brand:hover { color: var(--text); }
 .brand-mark { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #2563eb, #7c3aed); color: #fff; font-weight: 800; }
-.topbar-store { padding: 4px 12px; background: var(--primary-soft); color: var(--primary-hover); border-radius: 999px; font-weight: 700; font-size: 14px; max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-store { flex: 0 1 auto; min-width: 0; padding: 4px 12px; background: var(--primary-soft); color: var(--primary-hover); border-radius: 999px; font-weight: 700; font-size: 14px; max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-user { color: var(--muted); font-size: 14px; }
 .grow { flex: 1; }
 .icon-btn { display: inline-grid; place-items: center; min-width: 44px; width: 44px; padding: 0; background: transparent; color: var(--text); border: 1px solid transparent; }
@@ -107,10 +107,10 @@ main.bare { max-width: 880px; margin: 0 auto; padding: 24px 16px 48px; }
 .shell.compact .content { max-width: none; padding: 16px 20px 32px; }
 
 @media (max-width: 960px) {
-  .shell, .shell.compact { grid-template-columns: 1fr; grid-template-areas: 'top' 'main'; }
+  .shell, .shell.compact { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'main'; }
   .menu-btn { display: inline-grid; }
-  .sidebar { position: fixed; z-index: 50; top: 0; bottom: 0; inset-inline-start: 0; width: min(86vw, 320px); height: auto; transform: translateX(100%); transition: transform .2s ease; visibility: hidden; }
-  .shell.menu-open .sidebar { transform: none; visibility: visible; }
+  .sidebar { display: none; position: fixed; z-index: 50; top: 0; bottom: 0; inset-inline-start: 0; width: min(86vw, 320px); height: auto; }   /* closed = not rendered: nothing sits off-screen to widen the page */
+  .shell.menu-open .sidebar { display: block; }
   .shell.menu-open .scrim { display: block; position: fixed; inset: 0; z-index: 40; background: rgba(15, 23, 42, .5); border: 0; border-radius: 0; min-height: 0; padding: 0; }
   .content { padding: 20px 16px 48px; }
   .topbar { padding: 0 12px; }
@@ -119,10 +119,10 @@ main.bare { max-width: 880px; margin: 0 auto; padding: 24px 16px 48px; }
 }
 /* the register (compact): the menu is a drawer on every width */
 @media (min-width: 961px) {
-  .shell.compact { grid-template-columns: 1fr; grid-template-areas: 'top' 'main'; }
+  .shell.compact { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'main'; }
   .shell.compact .menu-btn { display: inline-grid; }
-  .shell.compact .sidebar { position: fixed; z-index: 50; top: 0; bottom: 0; inset-inline-start: 0; width: 320px; height: auto; transform: translateX(100%); transition: transform .2s ease; visibility: hidden; }
-  .shell.compact.menu-open .sidebar { transform: none; visibility: visible; }
+  .shell.compact .sidebar { display: none; position: fixed; z-index: 50; top: 0; bottom: 0; inset-inline-start: 0; width: 320px; height: auto; }
+  .shell.compact.menu-open .sidebar { display: block; }
   .shell.compact.menu-open .scrim { display: block; position: fixed; inset: 0; z-index: 40; background: rgba(15, 23, 42, .5); border: 0; border-radius: 0; min-height: 0; padding: 0; }
 }
 
